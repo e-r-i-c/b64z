@@ -1,6 +1,6 @@
 # Build outputs
 /b64z
 /test
-/test-hash
+/test-brute
 /abi-bad
 *.o

@@ -5,10 +5,11 @@ output character is from the base64 alphabet. It is written in C99 and tuned for
 small memory use and simple code rather than speed or compression ratio.
 
 - No heap allocation, ever. All state lives in caller-owned structs.
-- Streaming encoder (240 bytes of state) and decoder (160 bytes), or one-shot calls.
+- Streaming encoder (624 bytes of state, or 240 with the optional brute-force match
+  finder) and decoder (160 bytes), or one-shot calls.
   Streams can be any length, including over 4 GiB on 32-bit targets.
 - Output is safe to embed anywhere base64 is: JSON, URLs (after escaping `+` and `/`), logs, email.
-- About 2.9 KB of code at `-Os` (4.3 KB at `-O2`), all in one `.c` file.
+- About 3.2 KB of code at `-Os` (4.6 KB at `-O2`), all in one `.c` file.
 
 ## Building
 
@@ -166,7 +167,7 @@ refuses to link.
 
 | Option | Default | Effect |
 |---|---|---|
-| `B64Z_HASH_BITS` | `0` | Match finder. `0` = brute force over all 128 offsets. `1`–`16` = hash chains with a 2^N-byte table plus a 128-byte chain ring. `8` is a good general choice, `6` if memory is tight; below `4` compresses noticeably worse. See [Memory](#memory) and [Performance](#performance). |
+| `B64Z_HASH_BITS` | `8` | Match finder. `1`–`16` = hash chains with a 2^N-byte table plus a 128-byte chain ring; the default `8` suits most uses, `6` saves 192 B for the same compression, and below `4` compresses noticeably worse. `0` = brute force over all 128 offsets: the smallest encoder (240 B of state instead of 624) and slightly better compression, but 5–6× slower. See [Memory](#memory) and [Performance](#performance). |
 | `B64Z_HASH_DEPTH` | `16` | Maximum chain candidates checked per position (hash builds only). |
 | `B64Z_ENC_BUF` | `146` | Encoder buffer, at least 146 (window plus longest copy). Larger means fewer `memmove`s; this matters only in hash builds. Must be a plain decimal integer, since it becomes part of symbol names. |
 
@@ -182,12 +183,12 @@ Encoder memory by build. `ENC_BUF` is the default 146 unless stated.
 
 | `B64Z_HASH_BITS` | Encoder state | `b64z_encode` stack | Streaming encoder stack |
 |---|---|---|---|
-| `0`, brute force (default) | 240 B | 544 B | ≤ 224 B |
+| `0`, brute force | 240 B | 544 B | ≤ 224 B |
 | `1` | 368 B | 688 B | ≤ 240 B |
 | `2` | 376 B | 688 B | ≤ 240 B |
 | `4` | 384 B | 704 B | ≤ 240 B |
 | `6` | 432 B | 752 B | ≤ 240 B |
-| `8` | 624 B | 944 B | ≤ 240 B |
+| `8` (default) | 624 B | 944 B | ≤ 240 B |
 | `10` | 1,392 B | 1,712 B | ≤ 240 B |
 | `12` | 4,464 B | 4,784 B | ≤ 240 B |
 | `14` | 16,752 B | 17,088 B | ≤ 240 B |
@@ -206,7 +207,8 @@ the buffers is mostly the callback pointer and its context pointer.
 Figures are for x86-64 at `-O2`. Stack sizes are GCC's static worst case, confirmed
 by measurement. The one-shot calls hold a coder struct on the stack, while the
 streaming calls use yours, plus whatever your callback uses. For the tightest
-budget, use the streaming API with the struct in static memory. The CLI's only
+budget, use the streaming API with the struct in static memory, and build with
+`-DB64Z_HASH_BITS=0` (or `6`) if the encoder's size matters. The CLI's only
 heap use is glibc's 8 KB of stdio buffers.
 
 ## Performance
@@ -218,12 +220,12 @@ and differences under about 5% are noise.
 
 | `B64Z_HASH_BITS` | Text size | Text time | Binaries size | Binaries time |
 |---|---|---|---|---|
-| `0`, brute force (default) | 50.43% | 1.32 s | 60.55% | 2.73 s |
+| `0`, brute force | 50.43% | 1.32 s | 60.55% | 2.73 s |
 | `1` | 88.54% | 0.62 s | 71.44% | 0.98 s |
 | `2` | 59.15% | 0.40 s | 64.86% | 0.84 s |
 | `4` | 50.46% | 0.32 s | 60.78% | 0.74 s |
 | `6` | 50.43% | 0.23 s | 60.70% | 0.54 s |
-| `8` | 50.43% | 0.20 s | 60.68% | 0.49 s |
+| `8` (default) | 50.43% | 0.20 s | 60.68% | 0.49 s |
 | `10` | 50.43% | 0.18 s | 60.68% | 0.49 s |
 | `12` | 50.43% | 0.18 s | 60.68% | 0.45 s |
 | `14` | 50.43% | 0.17 s | 60.68% | 0.42 s |
@@ -237,9 +239,10 @@ and differences under about 5% are noise.
   bits up the output for both inputs is identical.
 - **Above 8 bits, a bigger table only buys speed,** 10–15% at most, by making chains
   shorter, while the encoder grows from 624 B to 64 KB.
-- **Recommendation:** `8` in general. `6` if memory is tight: it saves 192 B for the
-  same compression and is 10–15% slower. Raising `ENC_BUF` is a cheaper way to gain
-  speed than going above 8 bits.
+- **Recommendation:** keep the default `8` in general. Use `6` if memory is tight: it
+  saves 192 B for the same compression and is 10–15% slower. Use `0` only for the
+  smallest possible encoder, when compression speed doesn't matter. Raising
+  `ENC_BUF` is a cheaper way to gain speed than going above 8 bits.
 
 Decompression takes 0.16–0.18 s for the 20 MB of binaries, about 115 MB/s, in every
 build.
@@ -251,7 +254,8 @@ with a 4 KB window would improve results by 12–35 points, but it would change 
 
 ## Testing
 
-`make check` builds the tests twice, with brute force and with `HASH_BITS=8`, and
+`make check` builds the tests twice, with the default hash chains and with brute
+force (`HASH_BITS=0`), and
 runs them under AddressSanitizer and UBSan. It also checks that a caller built with
 different settings than the library fails to link, and that the CLI reports read
 errors, write errors and bad input correctly. The tests cover:
