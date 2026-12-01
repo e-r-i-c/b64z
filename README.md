@@ -166,7 +166,7 @@ refuses to link.
 
 | Option | Default | Effect |
 |---|---|---|
-| `B64Z_HASH_BITS` | `0` | Match finder. `0` = brute force over all 128 offsets. `1`–`16` = hash chains with a 2^N-byte table plus a 128-byte chain ring. `8` is the recommended setting. |
+| `B64Z_HASH_BITS` | `0` | Match finder. `0` = brute force over all 128 offsets. `1`–`16` = hash chains with a 2^N-byte table plus a 128-byte chain ring. `8` is a good general choice, `6` if memory is tight; below `4` compresses noticeably worse. See [Memory](#memory) and [Performance](#performance). |
 | `B64Z_HASH_DEPTH` | `16` | Maximum chain candidates checked per position (hash builds only). |
 | `B64Z_ENC_BUF` | `146` | Encoder buffer, at least 146 (window plus longest copy). Larger means fewer `memmove`s; this matters only in hash builds. Must be a plain decimal integer, since it becomes part of symbol names. |
 
@@ -178,11 +178,27 @@ produce byte-identical output, though.
 The library never uses the heap: `b64z.o` references no allocator, and Valgrind
 reports 0 allocations for both the one-shot and streaming APIs in every build.
 
-| Build | Encoder state | Decoder state | `b64z_encode` stack | `b64z_decode` stack | Streaming call stack |
-|---|---|---|---|---|---|
-| Brute force (default) | 240 B | 160 B | 544 B | 320 B | ≤ 224 B |
-| `HASH_BITS=8` | 624 B | 160 B | 944 B | 320 B | ≤ 240 B |
-| `HASH_BITS=8`, `ENC_BUF=1000` | 1,480 B | 160 B | 1,792 B | 320 B | ≤ 240 B |
+Encoder memory by build. `ENC_BUF` is the default 146 unless stated.
+
+| `B64Z_HASH_BITS` | Encoder state | `b64z_encode` stack | Streaming encoder stack |
+|---|---|---|---|
+| `0`, brute force (default) | 240 B | 544 B | ≤ 224 B |
+| `1` | 368 B | 688 B | ≤ 240 B |
+| `2` | 376 B | 688 B | ≤ 240 B |
+| `4` | 384 B | 704 B | ≤ 240 B |
+| `6` | 432 B | 752 B | ≤ 240 B |
+| `8` | 624 B | 944 B | ≤ 240 B |
+| `10` | 1,392 B | 1,712 B | ≤ 240 B |
+| `12` | 4,464 B | 4,784 B | ≤ 240 B |
+| `14` | 16,752 B | 17,088 B | ≤ 240 B |
+| `16` | 65,904 B | 66,240 B | ≤ 240 B |
+| `8`, with `ENC_BUF=1000` | 1,480 B | 1,792 B | ≤ 240 B |
+
+A hash build adds a 128-byte chain ring and a 2^N-byte table to the brute-force
+encoder, plus a few bytes of bookkeeping. The table dominates from 10 bits up.
+
+The decoder is the same in every build: 160 B of state, 320 B of stack for
+`b64z_decode` and ≤ 80 B for the streaming calls.
 
 Every struct field is the narrowest type that holds its range. What remains beyond
 the buffers is mostly the callback pointer and its context pointer.
@@ -196,15 +212,37 @@ heap use is glibc's 8 KB of stdio buffers.
 ## Performance
 
 Compressing 10 MB of text (licences and C headers) and 20 MB of binaries from `/bin`
-through the CLI. Size is a percentage of plain base64 of the same input; lower is better.
+through the CLI, with the default `B64Z_HASH_DEPTH` of 16. Size is a percentage of
+plain base64 of the same input; lower is better. Times are the best of three runs,
+and differences under about 5% are noise.
 
-| Build | Text | Binaries |
-|---|---|---|
-| Brute force | 50.4%, 1.40 s | 60.5%, 2.59 s |
-| `HASH_BITS=8` | 50.4%, 0.21 s | 60.7%, 0.49 s |
-| `HASH_BITS=8`, `ENC_BUF=1000` | 50.4%, 0.13 s | 60.7%, 0.33 s |
+| `B64Z_HASH_BITS` | Text size | Text time | Binaries size | Binaries time |
+|---|---|---|---|---|
+| `0`, brute force (default) | 50.43% | 1.32 s | 60.55% | 2.73 s |
+| `1` | 88.54% | 0.62 s | 71.44% | 0.98 s |
+| `2` | 59.15% | 0.40 s | 64.86% | 0.84 s |
+| `4` | 50.46% | 0.32 s | 60.78% | 0.74 s |
+| `6` | 50.43% | 0.23 s | 60.70% | 0.54 s |
+| `8` | 50.43% | 0.20 s | 60.68% | 0.49 s |
+| `10` | 50.43% | 0.18 s | 60.68% | 0.49 s |
+| `12` | 50.43% | 0.18 s | 60.68% | 0.45 s |
+| `14` | 50.43% | 0.17 s | 60.68% | 0.42 s |
+| `16` | 50.43% | 0.17 s | 60.68% | 0.44 s |
+| `8`, with `ENC_BUF=1000` | 50.43% | 0.13 s | 60.68% | 0.33 s |
 
-Decompression runs at about 100 MB/s in every build.
+- **Below 4 bits, compression suffers.** With only 2 or 4 table entries, most
+  positions share a chain, and checking 16 candidates reaches only the most recent
+  few positions. At 1 bit, text comes out 38 points worse than brute force.
+- **From 4 bits up, compression is within 0.25 points of brute force,** and from 8
+  bits up the output for both inputs is identical.
+- **Above 8 bits, a bigger table only buys speed,** 10–15% at most, by making chains
+  shorter, while the encoder grows from 624 B to 64 KB.
+- **Recommendation:** `8` in general. `6` if memory is tight: it saves 192 B for the
+  same compression and is 10–15% slower. Raising `ENC_BUF` is a cheaper way to gain
+  speed than going above 8 bits.
+
+Decompression takes 0.16–0.18 s for the 20 MB of binaries, about 115 MB/s, in every
+build.
 
 Compression is limited mainly by the format's 128-byte window and 18-byte maximum
 copy, not by the search: brute force already finds the longest match in the window,

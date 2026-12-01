@@ -106,7 +106,8 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
  *   1..16 hash chains: a 2^N-byte table plus a 128-byte chain ring, walking
  *         up to B64Z_HASH_DEPTH candidates. N=8, depth 16 (384 bytes)
  *         compressed 5-6x faster than brute force through the CLI, for at
- *         most 0.2 points worse ratio. README.md has the measurements.
+ *         most 0.2 points worse ratio. Below 4 compresses noticeably worse;
+ *         above 8 only gains speed. README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between
  * finders. Like B64Z_ENC_BUF, must match between library and users. */
 #ifndef B64Z_HASH_BITS
