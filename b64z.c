@@ -72,8 +72,8 @@ static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
 
 static void emit_copy(struct b64z_encoder *e, size_t offset, size_t length)
 {
-    size_t v = offset - 1;                              /* 7 bits */
-    enc_put(e, (length - B64Z_MIN_COPY) << 1 | v >> 6);
+    size_t v = offset - 1;                              /* 8 bits */
+    enc_put(e, (length - B64Z_MIN_COPY) << 2 | v >> 6);
     enc_put(e, v & 63);
 }
 
@@ -116,8 +116,11 @@ static unsigned hash3(const uint8_t *p)
 }
 
 /* Hash chains. Entries hold stream positions mod 256, so the table never
- * needs rewriting when buf slides. A stale or colliding entry only yields a
- * candidate that match_len rejects; it can never produce a wrong match. */
+ * needs rewriting when buf slides. A distance that comes out as 0 mod 256 is
+ * read as 256, the widest offset. A stale or colliding entry only yields a
+ * candidate that match_len rejects; it can never produce a wrong match. A
+ * live candidate's chain link is never overwritten: its slot is reused only
+ * by the position 256 later, which is not indexed until after this search. */
 static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
                          size_t *offset)
 {
@@ -137,6 +140,8 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
     c = e->head[hash3(e->buf + i)];
     for (unsigned d = 0; d < B64Z_HASH_DEPTH && best < max_len; d++) {
         size_t off = (uint8_t)(pos - c);
+        if (off == 0)
+            off = B64Z_WINDOW;
         /* Distances must grow along a live chain; anything else is stale. */
         if (off <= last || off > B64Z_WINDOW || off > i)
             break;
@@ -280,8 +285,8 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
         if (d->need == 0 && acc != 0)
             return B64Z_E_PAD;
     } else {                                            /* copy, 2nd symbol */
-        size_t length = (size_t)(d->hdr >> 1) + B64Z_MIN_COPY;
-        size_t offset = (size_t)((d->hdr & 1u) << 6 | v) + 1;
+        size_t length = (size_t)(d->hdr >> 2) + B64Z_MIN_COPY;
+        size_t offset = (size_t)((d->hdr & 3u) << 6 | v) + 1;
         if (offset > d->have)
             return B64Z_E_OFFSET;
         /* Byte at a time so overlapping copies replicate correctly. */

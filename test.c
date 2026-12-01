@@ -31,14 +31,14 @@ static size_t ref_encode(const uint8_t *s, size_t n, char *o)
 {
     size_t i = 0, lit = 0, len = 0;
     while (i < n) {
-        size_t ml = n - i < 18 ? n - i : 18, mo = i < 128 ? i : 128, best = 0, boff = 0;
+        size_t ml = n - i < 10 ? n - i : 10, mo = i < 256 ? i : 256, best = 0, boff = 0;
         for (size_t off = 1; off <= mo && best < ml; off++) {
             size_t k = 0; while (k < ml && s[i + k] == s[i - off + k]) k++;
             if (k > best) { best = k; boff = off; }
         }
         if (best >= 3) {
             len += ref_lits(o + len, s + lit, i - lit);
-            o[len++] = AB[(best - 3) << 1 | (boff - 1) >> 6];
+            o[len++] = AB[(best - 3) << 2 | (boff - 1) >> 6];
             o[len++] = AB[(boff - 1) & 63];
             i += best; lit = i;
         } else i++;
@@ -113,13 +113,13 @@ int main(void)
     CHECK(len == 3 && memcmp(out, "gQQ", 3) == 0);
     b64z_encode((const uint8_t *)"aaaaaaaaaaa", 11, out, sizeof out, &len);
     out[len] = 0;
-    CHECK(strcmp(out, "gYQOA") == 0);
+    CHECK(strcmp(out, "gYQcA") == 0);       /* lit 'a', copy 10 @1 (sym[0] 28) */
     if (!B64Z_HASH_BITS) printf("finder: brute force\n");
     else printf("finder: hash chains, %d bits, depth %d\n", B64Z_HASH_BITS, B64Z_HASH_DEPTH);
     memset(src, 'a', 20);
     b64z_encode(src, 20, out, sizeof out, &len);
     out[len] = 0;
-    CHECK(strcmp(out, "gYQeAgYQ") == 0);   /* lit, copy 18 @1, lit */
+    CHECK(strcmp(out, "gYQcAYA") == 0);    /* lit, copy 10 @1, copy 9 @1 */
 
     /* Error cases, one-shot and split across streaming calls. */
     CHECK(b64z_decoded_len("AA", 2, &len) == B64Z_E_OFFSET);
@@ -137,10 +137,12 @@ int main(void)
     }
 
     /* Copy offsets are checked against available history, which saturates
-     * at 128: "hello" + copy(len 3, off 5) is fine, off 6 is not; after 200
-     * bytes, off 128 is fine. */
+     * at 256: "hello" + copy(len 3, off 5) is fine, off 6 is not; after 200
+     * bytes, off 128 and off 200 are fine and off 201 is not; after 600
+     * bytes, off 256 is fine, including the largest copy code (sym[0] 31:
+     * length 10, offset 256). */
     {
-        char   s[600];
+        char   s[1200];
         size_t sl;
         b64z_encode((const uint8_t *)"hello", 5, s, sizeof s, &sl);
         memcpy(s + sl, "AE", 2);
@@ -152,6 +154,19 @@ int main(void)
         memcpy(s + sl, "B/", 2);                      /* len 3, off 128 */
         CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 203 &&
               memcmp(dec + 200, src + 72, 3) == 0);
+        memcpy(s + sl, "DH", 2);                      /* len 3, off 200 */
+        CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 203 &&
+              memcmp(dec + 200, src, 3) == 0);
+        memcpy(s + sl, "DI", 2);                      /* len 3, off 201 */
+        CHECK(b64z_decoded_len(s, sl + 2, &len) == B64Z_E_OFFSET);
+        for (size_t k = 0; k < 600; k++) src[k] = (uint8_t)(rnd() >> 3);
+        b64z_encode(src, 600, s, sizeof s, &sl);
+        memcpy(s + sl, "D/", 2);                      /* len 3, off 256 */
+        CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 603 &&
+              memcmp(dec + 600, src + 344, 3) == 0);
+        memcpy(s + sl, "f/", 2);                      /* len 10, off 256 */
+        CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 610 &&
+              memcmp(dec + 600, src + 344, 10) == 0);
     }
 
     /* Encoder batches output: every callback gets a full 64 chars, except

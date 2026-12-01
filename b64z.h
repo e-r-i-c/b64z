@@ -13,9 +13,9 @@
  *
  *   Copy (2 symbols):
  *     sym[0]   [5]   = 0
- *              [4:1] = length - 3         (length 3..18)
- *              [0]   = (offset - 1) bit 6
- *     sym[1]   [5:0] = (offset - 1) bits 5..0   (offset 1..128)
+ *              [4:2] = length - 3         (length 3..10)
+ *              [1:0] = (offset - 1) bits 7..6
+ *     sym[1]   [5:0] = (offset - 1) bits 5..0   (offset 1..256)
  *     Copies `length` bytes starting `offset` bytes back in the output.
  *     offset < length is legal (overlapping copy, i.e. run-length).
  *
@@ -42,8 +42,8 @@ enum {
 
 #define B64Z_MAX_LITERAL 32
 #define B64Z_MIN_COPY     3
-#define B64Z_MAX_COPY    18
-#define B64Z_WINDOW     128
+#define B64Z_MAX_COPY    10
+#define B64Z_WINDOW     256
 
 /* Worst-case encoded length (all literals) for n input bytes: 44 symbols per
  * full 32-byte run, plus a header and ceil(8r/6) symbols for a partial run.
@@ -95,7 +95,7 @@ int b64z_decoded_len(const char *src, size_t n, size_t *out_len);
  * with B64Z_E_WRITE. Each is called when its buffer fills and at the end of
  * every _write/_finish call that produced output, so it receives:
  *   encoder: encoded chars, up to B64Z_ENC_OUT (64) per call.
- *   decoder: decoded bytes, up to B64Z_WINDOW (128) per call.
+ *   decoder: decoded bytes, up to B64Z_WINDOW (256) per call.
  *
  * data points into the coder's own buffer and is valid only until the
  * callback returns. A callback must not call any b64z function on the coder
@@ -104,11 +104,11 @@ int b64z_decoded_len(const char *src, size_t n, size_t *out_len);
 typedef int (*b64z_enc_write_fn)(void *ctx, const char *data, size_t len);
 typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 
-/* Encoder lookahead buffer. Must be >= B64Z_WINDOW + B64Z_MAX_COPY (146).
+/* Encoder lookahead buffer. Must be >= B64Z_WINDOW + B64Z_MAX_COPY (266).
  * Larger values trade memory for fewer memmoves; output is identical.
  * Must be a plain decimal integer (it becomes part of symbol names). */
 #ifndef B64Z_ENC_BUF
-#define B64Z_ENC_BUF 146
+#define B64Z_ENC_BUF 266
 #endif
 
 /* Encoder output staging buffer, in chars. Fixed. */
@@ -136,7 +136,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 /* Checked here, before the structs use them, so a bad value gets a readable
  * message in any C version rather than an odd array-size error. */
 #if B64Z_ENC_BUF < B64Z_WINDOW + B64Z_MAX_COPY || B64Z_ENC_BUF > 65535
-#error "B64Z_ENC_BUF must be between 146 (window + longest copy) and 65535"
+#error "B64Z_ENC_BUF must be between 266 (window + longest copy) and 65535"
 #endif
 #if B64Z_HASH_BITS < 0 || B64Z_HASH_BITS > 16
 #error "B64Z_HASH_BITS must be between 0 (brute force) and 16"
@@ -147,7 +147,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 
 /* B64Z_HASH_BITS and B64Z_ENC_BUF change the size of struct b64z_encoder.
  * The encoder functions are therefore renamed after them, e.g.
- * b64z_encoder_init becomes b64z_encoder_init_h8_b146, so code compiled
+ * b64z_encoder_init becomes b64z_encoder_init_h8_b266, so code compiled
  * with different settings than the library fails to link instead of
  * corrupting memory. (B64Z_HASH_DEPTH changes no layout and is not part of
  * the name.) */
@@ -188,9 +188,9 @@ struct b64z_decoder {
     uint8_t       need;    /* symbols left in current token; 0 = header */
     uint8_t       hdr;     /* header symbol of current token           */
     int8_t        err;
-    uint8_t       wi;      /* ring write index, 0..WINDOW-1            */
-    uint8_t       fl;      /* first ring byte not yet handed to write  */
-    uint8_t       have;    /* bytes of history, saturating at WINDOW   */
+    uint16_t      wi;      /* ring write index, 0..WINDOW-1            */
+    uint16_t      fl;      /* first ring byte not yet handed to write  */
+    uint16_t      have;    /* bytes of history, saturating at WINDOW   */
     uint8_t       ring[B64Z_WINDOW];
 };
 
