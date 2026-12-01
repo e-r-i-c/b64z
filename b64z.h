@@ -1,0 +1,185 @@
+/*
+ * b64z - a tiny LZ77 compressor (snappy-like) whose output is a string of
+ * base64-alphabet characters. Each character carries one 6-bit symbol.
+ *
+ * Stream = sequence of tokens, no header, no terminator.
+ *
+ *   Literal run (1 + ceil(8*count/6) symbols):
+ *     sym[0]   [5]   = 1
+ *              [4:0] = count - 1          (count 1..32)
+ *     sym[1..] the literal bytes packed MSB-first into 6-bit symbols;
+ *              the final symbol is zero-padded in its low bits.
+ *
+ *   Copy (2 symbols):
+ *     sym[0]   [5]   = 0
+ *              [4:1] = length - 3         (length 3..18)
+ *              [0]   = (offset - 1) bit 6
+ *     sym[1]   [5:0] = (offset - 1) bits 5..0   (offset 1..128)
+ *     Copies `length` bytes starting `offset` bytes back in the output.
+ *     offset < length is legal (overlapping copy, i.e. run-length).
+ *
+ * Alphabet: RFC 4648 standard "A-Za-z0-9+/", no '=' padding.
+ *
+ * The library never allocates. All state lives in caller-owned structs and
+ * buffers. The one-shot functions are wrappers around the streaming API.
+ */
+#ifndef B64Z_H
+#define B64Z_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+    B64Z_OK       =  0,
+    B64Z_E_SPACE  = -1, /* dst too small; *out_len holds the size needed  */
+    B64Z_E_CHAR   = -2, /* character outside the alphabet                 */
+    B64Z_E_TRUNC  = -3, /* stream ends in the middle of a token           */
+    B64Z_E_OFFSET = -4, /* copy reaches back before the start of output   */
+    B64Z_E_PAD    = -5, /* nonzero padding bits after a literal run       */
+    B64Z_E_WRITE  = -6  /* the write callback reported failure            */
+};
+
+#define B64Z_MAX_LITERAL 32
+#define B64Z_MIN_COPY     3
+#define B64Z_MAX_COPY    18
+#define B64Z_WINDOW     128
+
+/* Worst-case encoded length (all literals) for n input bytes: 44 symbols per
+ * full 32-byte run, plus a header and ceil(8r/6) symbols for a partial run.
+ * Not NUL-terminated.
+ *
+ * The macro is a constant expression, for sizing static arrays, but it
+ * EVALUATES n MORE THAN ONCE: never pass it anything with side effects.
+ * Anywhere else, use the function, which evaluates n once. */
+#define B64Z_MAX_ENCODED_LEN(n) \
+    ((n) / 32 * 44 + ((n) % 32 ? 1 + (4 * ((n) % 32) + 2) / 3 : 0))
+
+static inline size_t b64z_max_encoded_len(size_t n)
+{
+    return B64Z_MAX_ENCODED_LEN(n);
+}
+
+/* Short English description of a B64Z_* code. Never NULL. */
+const char *b64z_strerror(int err);
+
+/* ------------------------------------------------------------ one-shot API */
+
+/* Compress src[0..n) into dst (cap chars, not NUL-terminated).
+ * *out_len receives the encoded length, also on B64Z_E_SPACE, so
+ * b64z_encode(src, n, NULL, 0, &len) is a dry run that measures. */
+int b64z_encode(const uint8_t *src, size_t n,
+                char *dst, size_t cap, size_t *out_len);
+
+/* Decompress src[0..n) into dst (cap bytes). *out_len always receives the
+ * number of bytes decoded: the full length on B64Z_OK and B64Z_E_SPACE, or,
+ * on a format error, how many bytes decoded before the bad character (the
+ * first cap of them are in dst). */
+int b64z_decode(const char *src, size_t n,
+                uint8_t *dst, size_t cap, size_t *out_len);
+
+/* Validate a stream and report its decoded length without writing anything. */
+int b64z_decoded_len(const char *src, size_t n, size_t *out_len);
+
+/* ----------------------------------------------------------- streaming API */
+
+/* Output callbacks. Return 0 on success; anything else aborts the stream
+ * with B64Z_E_WRITE. Each is called when its buffer fills and at the end of
+ * every _write/_finish call that produced output, so it receives:
+ *   encoder: encoded chars, up to B64Z_ENC_OUT (64) per call.
+ *   decoder: decoded bytes, up to B64Z_WINDOW (128) per call. */
+typedef int (*b64z_enc_write_fn)(void *ctx, const char *data, size_t len);
+typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
+
+/* Encoder lookahead buffer. Must be >= B64Z_WINDOW + B64Z_MAX_COPY (146).
+ * Larger values trade memory for fewer memmoves; output is identical.
+ * Must be a plain decimal integer (it becomes part of symbol names). */
+#ifndef B64Z_ENC_BUF
+#define B64Z_ENC_BUF 146
+#endif
+
+/* Encoder output staging buffer, in chars. Fixed. */
+#define B64Z_ENC_OUT 64
+
+/* Encoder match finder.
+ *   0     brute force: checks all 128 offsets. No extra memory; ~8 MB/s.
+ *   1..16 hash chains: a 2^N-byte table plus a 128-byte chain ring, walking
+ *         up to B64Z_HASH_DEPTH candidates. N=8, depth 16 (384 bytes) ran
+ *         ~9x faster for at most 0.2 points worse ratio than brute force.
+ * Output stays valid for any decoder; it is just not byte-identical between
+ * finders. Like B64Z_ENC_BUF, must match between library and users. */
+#ifndef B64Z_HASH_BITS
+#define B64Z_HASH_BITS 0
+#endif
+#ifndef B64Z_HASH_DEPTH
+#define B64Z_HASH_DEPTH 16
+#endif
+
+/* B64Z_HASH_BITS and B64Z_ENC_BUF change the size of struct b64z_encoder.
+ * The encoder functions are therefore renamed after them, e.g.
+ * b64z_encoder_init becomes b64z_encoder_init_h8_b146, so code compiled
+ * with different settings than the library fails to link instead of
+ * corrupting memory. (B64Z_HASH_DEPTH changes no layout and is not part of
+ * the name.) */
+#define B64Z_ABI_(name, h, b) name##_h##h##_b##b
+#define B64Z_ABI(name, h, b)  B64Z_ABI_(name, h, b)
+#define b64z_encoder_init   B64Z_ABI(b64z_encoder_init,   B64Z_HASH_BITS, B64Z_ENC_BUF)
+#define b64z_encoder_write  B64Z_ABI(b64z_encoder_write,  B64Z_HASH_BITS, B64Z_ENC_BUF)
+#define b64z_encoder_finish B64Z_ABI(b64z_encoder_finish, B64Z_HASH_BITS, B64Z_ENC_BUF)
+
+/* Treat the fields of both structs as private. Every field is the narrowest
+ * type that holds its range; buf indices are uint16_t (B64Z_ENC_BUF is
+ * limited to 65535). */
+struct b64z_encoder {
+    b64z_enc_write_fn write;
+    void         *ctx;
+    uint16_t      fill;   /* bytes held in buf                         */
+    uint16_t      cur;    /* next byte to encode                       */
+    uint16_t      lit;    /* start of the pending literal run          */
+#if B64Z_HASH_BITS
+    uint16_t      ins;    /* next buf index to add to the hash         */
+    uint8_t       base;   /* stream position of buf[0], mod 256        */
+#endif
+    uint8_t       nout;   /* chars waiting in out                      */
+    int8_t        err;
+#if B64Z_HASH_BITS
+    uint8_t       head[1u << B64Z_HASH_BITS]; /* hash -> latest pos mod 256 */
+    uint8_t       prev[B64Z_WINDOW];          /* pos -> previous same-hash pos */
+#endif
+    char          out[B64Z_ENC_OUT];
+    uint8_t       buf[B64Z_ENC_BUF];
+};
+
+struct b64z_decoder {
+    b64z_dec_write_fn write;
+    void         *ctx;
+    uint16_t      acc;     /* literal bit accumulator, at most 10 bits */
+    uint8_t       bits;    /* bits held in acc                         */
+    uint8_t       need;    /* symbols left in current token; 0 = header */
+    uint8_t       hdr;     /* header symbol of current token           */
+    int8_t        err;
+    uint8_t       wi;      /* ring write index, 0..WINDOW-1            */
+    uint8_t       fl;      /* first ring byte not yet handed to write  */
+    uint8_t       have;    /* bytes of history, saturating at WINDOW   */
+    uint8_t       ring[B64Z_WINDOW];
+};
+
+/* Usage: init, then any number of _write calls with chunks of any size
+ * (including 0), then _finish once. Errors are sticky: after one, every
+ * call returns it. To reuse a struct, call init again. Chunking never
+ * changes the encoded output: it is byte-identical to b64z_encode on the
+ * whole input.
+ *
+ * On a decoder format error, the callback has already received every byte
+ * decoded before the error was detected. For B64Z_E_PAD that includes the
+ * final byte of the bad literal run: its bits are all valid, only the
+ * unused padding bits are not. After B64Z_E_WRITE, the failed callback is
+ * never called again. */
+void b64z_encoder_init(struct b64z_encoder *e, b64z_enc_write_fn write, void *ctx);
+int  b64z_encoder_write(struct b64z_encoder *e, const uint8_t *src, size_t n);
+int  b64z_encoder_finish(struct b64z_encoder *e);
+
+void b64z_decoder_init(struct b64z_decoder *d, b64z_dec_write_fn write, void *ctx);
+int  b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n);
+int  b64z_decoder_finish(struct b64z_decoder *d);  /* checks for a cut-off token */
+
+#endif

@@ -1,0 +1,387 @@
+#include "b64z.h"
+#include <string.h>
+
+/* Struct indices into buf are uint16_t. */
+typedef char b64z_bad_enc_buf
+    [B64Z_ENC_BUF >= B64Z_WINDOW + B64Z_MAX_COPY && B64Z_ENC_BUF <= 65535 ? 1 : -1];
+
+static const char ALPHABET[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/* Reverse of ALPHABET without a 256-byte table. Assumes ASCII. */
+static int sym_value(char c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+const char *b64z_strerror(int err)
+{
+    switch (err) {
+    case B64Z_OK:       return "success";
+    case B64Z_E_SPACE:  return "destination buffer too small";
+    case B64Z_E_CHAR:   return "invalid character in input";
+    case B64Z_E_TRUNC:  return "input ends in the middle of a token";
+    case B64Z_E_OFFSET: return "copy reaches before the start of the output";
+    case B64Z_E_PAD:    return "nonzero padding bits after a literal run";
+    case B64Z_E_WRITE:  return "write callback failed";
+    }
+    return "unknown error";
+}
+
+/* ---------------------------------------------------------------- encoder */
+
+static void enc_flush(struct b64z_encoder *e)
+{
+    if (e->nout && !e->err && e->write(e->ctx, e->out, e->nout))
+        e->err = B64Z_E_WRITE;
+    e->nout = 0;
+}
+
+static void enc_put(struct b64z_encoder *e, size_t sym)
+{
+    e->out[e->nout++] = ALPHABET[sym];
+    if (e->nout == B64Z_ENC_OUT)
+        enc_flush(e);
+}
+
+/* Emit buf[from..to) as one literal token. Callers keep it <= 32 bytes. */
+static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
+{
+    const uint8_t *p     = e->buf + from;
+    size_t         count = to - from;
+    uint32_t       acc   = 0;   /* holds at most 12 pending bits */
+    unsigned       bits  = 0;
+
+    if (count == 0)
+        return;
+    enc_put(e, 0x20 | (count - 1));
+    for (size_t k = 0; k < count; k++) {
+        acc   = (acc << 8) | p[k];
+        bits += 8;
+        while (bits >= 6) {
+            bits -= 6;
+            enc_put(e, acc >> bits);
+            acc &= (1u << bits) - 1;
+        }
+    }
+    if (bits > 0)
+        enc_put(e, acc << (6 - bits));
+}
+
+static void emit_copy(struct b64z_encoder *e, size_t offset, size_t length)
+{
+    size_t v = offset - 1;                              /* 7 bits */
+    enc_put(e, (length - B64Z_MIN_COPY) << 1 | v >> 6);
+    enc_put(e, v & 63);
+}
+
+/* Bytes in common between buf[i..] and buf[i-off..], up to max. */
+static size_t match_len(const uint8_t *buf, size_t i, size_t off, size_t max)
+{
+    size_t k = 0;
+    while (k < max && buf[i + k] == buf[i - off + k])
+        k++;
+    return k;
+}
+
+#if B64Z_HASH_BITS == 0
+
+/* Longest match for buf[i..] within the previous B64Z_WINDOW bytes, or 0 if
+ * shorter than B64Z_MIN_COPY. Brute force: no extra state, and it always
+ * finds the best match in the window. */
+static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
+                         size_t *offset)
+{
+    size_t best    = 0;
+    size_t max_off = i < B64Z_WINDOW ? i : B64Z_WINDOW;
+
+    for (size_t off = 1; off <= max_off && best < max_len; off++) {
+        size_t k = match_len(e->buf, i, off, max_len);
+        if (k > best) {
+            best    = k;
+            *offset = off;
+        }
+    }
+    return best >= B64Z_MIN_COPY ? best : 0;
+}
+
+#else
+
+typedef char b64z_bad_hash_config
+    [B64Z_HASH_BITS <= 16 && B64Z_HASH_DEPTH >= 1 ? 1 : -1];
+
+static unsigned hash3(const uint8_t *p)
+{
+    uint32_t v = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+    return (v * 2654435761u) >> (32 - B64Z_HASH_BITS);
+}
+
+/* Hash chains. Entries hold stream positions mod 256, so the table never
+ * needs rewriting when buf slides. A stale or colliding entry only yields a
+ * candidate that match_len rejects; it can never produce a wrong match. */
+static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
+                         size_t *offset)
+{
+    size_t   pos = (size_t)e->base + i, best = 0, last = 0;
+    unsigned c;
+
+    /* Index every position before i. Done lazily, here, so the table
+     * contents never depend on how the input was chunked. */
+    for (size_t k = e->ins; k < i; k++) {
+        size_t   p = (size_t)e->base + k;
+        unsigned h = hash3(e->buf + k);
+        e->prev[p % B64Z_WINDOW] = e->head[h];
+        e->head[h] = (uint8_t)p;
+    }
+    e->ins = (uint16_t)i;
+
+    c = e->head[hash3(e->buf + i)];
+    for (unsigned d = 0; d < B64Z_HASH_DEPTH && best < max_len; d++) {
+        size_t off = (uint8_t)(pos - c);
+        /* Distances must grow along a live chain; anything else is stale. */
+        if (off <= last || off > B64Z_WINDOW || off > i)
+            break;
+        size_t k = match_len(e->buf, i, off, max_len);
+        if (k > best) {
+            best    = k;
+            *offset = off;
+        }
+        last = off;
+        c    = e->prev[c % B64Z_WINDOW];
+    }
+    return best >= B64Z_MIN_COPY ? best : 0;
+}
+
+#endif
+
+/* Greedy parse. Until the final call, only encode positions with a full
+ * B64Z_MAX_COPY bytes of lookahead, so chunking cannot change any decision. */
+static void compress(struct b64z_encoder *e, int final)
+{
+    size_t fill = e->fill, cur = e->cur, lit = e->lit;
+
+    while (cur < fill && (final || fill - cur >= B64Z_MAX_COPY)) {
+        size_t max_len = fill - cur < B64Z_MAX_COPY ? fill - cur : B64Z_MAX_COPY;
+        size_t off = 0, len = 0;
+
+        if (max_len >= B64Z_MIN_COPY)
+            len = find_match(e, cur, max_len, &off);
+        if (len) {
+            emit_literals(e, lit, cur);
+            emit_copy(e, off, len);
+            cur += len;
+            lit  = cur;
+        } else if (++cur - lit == B64Z_MAX_LITERAL) {
+            emit_literals(e, lit, cur);
+            lit = cur;
+        }
+    }
+    if (final) {
+        emit_literals(e, lit, cur);
+        lit = cur;
+    }
+    e->cur = (uint16_t)cur;
+    e->lit = (uint16_t)lit;
+}
+
+void b64z_encoder_init(struct b64z_encoder *e, b64z_enc_write_fn write, void *ctx)
+{
+    *e = (struct b64z_encoder){ .write = write, .ctx = ctx };
+}
+
+int b64z_encoder_write(struct b64z_encoder *e, const uint8_t *src, size_t n)
+{
+    while (n > 0 && !e->err) {
+        size_t fill = e->fill, k;
+
+        if (fill == B64Z_ENC_BUF) {
+            /* Full, so compress() left cur > ENC_BUF - MAX_COPY >= WINDOW,
+             * lit >= cur - 31 and ins >= cur - MAX_COPY (the last search).
+             * Drop everything older than the window. */
+            size_t d = (size_t)e->cur - B64Z_WINDOW;
+            memmove(e->buf, e->buf + d, fill - d);
+            fill  -= d;
+            e->cur = (uint16_t)(e->cur - d);
+            e->lit = (uint16_t)(e->lit - d);
+#if B64Z_HASH_BITS
+            e->ins  = (uint16_t)(e->ins - d);
+            e->base = (uint8_t)(e->base + d);
+#endif
+        }
+        k = B64Z_ENC_BUF - fill;
+        if (k > n)
+            k = n;
+        memcpy(e->buf + fill, src, k);
+        e->fill = (uint16_t)(fill + k);
+        src    += k;
+        n      -= k;
+        compress(e, 0);
+    }
+    enc_flush(e);
+    return e->err;
+}
+
+int b64z_encoder_finish(struct b64z_encoder *e)
+{
+    if (!e->err)
+        compress(e, 1);
+    enc_flush(e);
+    return e->err;
+}
+
+/* ---------------------------------------------------------------- decoder */
+
+/* Hand ring[fl..wi) to the callback. This also runs after a format error,
+ * so everything decoded before the bad character is delivered; only a
+ * callback that has failed is never called again. The first error wins. */
+static void dec_flush(struct b64z_decoder *d)
+{
+    if (d->wi > d->fl && d->err != B64Z_E_WRITE &&
+        d->write(d->ctx, d->ring + d->fl, (size_t)(d->wi - d->fl)) &&
+        !d->err)
+        d->err = B64Z_E_WRITE;
+    d->fl = d->wi;
+}
+
+/* No running byte count is kept, only history saturating at WINDOW, so
+ * stream length is unlimited even where size_t is 32 bits. The ring is
+ * flushed each time it fills, before any byte in it can be overwritten. */
+static void dec_byte(struct b64z_decoder *d, uint8_t b)
+{
+    d->ring[d->wi++] = b;
+    if (d->have < B64Z_WINDOW)
+        d->have++;
+    if (d->wi == B64Z_WINDOW) {
+        dec_flush(d);
+        d->wi = d->fl = 0;
+    }
+}
+
+static int dec_symbol(struct b64z_decoder *d, unsigned v)
+{
+    if (d->need == 0) {                                 /* token header */
+        d->hdr  = (uint8_t)v;
+        d->need = (uint8_t)(v & 0x20 ? (((v & 0x1f) + 1) * 4 + 2) / 3 : 1);
+        d->acc  = 0;
+        d->bits = 0;
+        return B64Z_OK;
+    }
+    d->need--;
+
+    if (d->hdr & 0x20) {                                /* literal payload */
+        unsigned acc  = (unsigned)d->acc << 6 | v;      /* at most 10 bits */
+        unsigned bits = d->bits + 6u;
+        if (bits >= 8) {
+            bits -= 8;
+            dec_byte(d, (uint8_t)(acc >> bits));
+            acc &= (1u << bits) - 1;
+        }
+        d->acc  = (uint16_t)acc;
+        d->bits = (uint8_t)bits;
+        if (d->need == 0 && acc != 0)
+            return B64Z_E_PAD;
+    } else {                                            /* copy, 2nd symbol */
+        size_t length = (size_t)(d->hdr >> 1) + B64Z_MIN_COPY;
+        size_t offset = (size_t)((d->hdr & 1u) << 6 | v) + 1;
+        if (offset > d->have)
+            return B64Z_E_OFFSET;
+        /* Byte at a time so overlapping copies replicate correctly. */
+        while (length--)
+            dec_byte(d, d->ring[((size_t)d->wi + B64Z_WINDOW - offset) % B64Z_WINDOW]);
+    }
+    return B64Z_OK;
+}
+
+void b64z_decoder_init(struct b64z_decoder *d, b64z_dec_write_fn write, void *ctx)
+{
+    *d = (struct b64z_decoder){ .write = write, .ctx = ctx };
+}
+
+int b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n)
+{
+    for (size_t i = 0; i < n && !d->err; i++) {
+        int v  = sym_value(src[i]);
+        int rc = v < 0 ? B64Z_E_CHAR : dec_symbol(d, (unsigned)v);
+        if (rc && !d->err)
+            d->err = (int8_t)rc;
+    }
+    dec_flush(d);
+    return d->err;
+}
+
+int b64z_decoder_finish(struct b64z_decoder *d)
+{
+    dec_flush(d);
+    if (!d->err && d->need)
+        d->err = B64Z_E_TRUNC;
+    return d->err;
+}
+
+/* --------------------------------------------------------- one-shot API */
+
+/* Sink into a fixed buffer. Overflow is dropped but counted, so the caller
+ * learns the size it would have needed. */
+struct buf_sink {
+    void  *p;
+    size_t cap, len;
+};
+
+static void buf_put(struct buf_sink *b, const void *data, size_t n)
+{
+    if (b->len < b->cap)
+        memcpy((char *)b->p + b->len, data,
+               n < b->cap - b->len ? n : b->cap - b->len);
+    b->len += n;
+}
+
+static int buf_put_chars(void *ctx, const char *data, size_t n)
+{
+    buf_put(ctx, data, n);
+    return 0;
+}
+
+static int buf_put_bytes(void *ctx, const uint8_t *data, size_t n)
+{
+    buf_put(ctx, data, n);
+    return 0;
+}
+
+int b64z_encode(const uint8_t *src, size_t n,
+                char *dst, size_t cap, size_t *out_len)
+{
+    struct buf_sink     b = { dst, dst ? cap : 0, 0 };
+    struct b64z_encoder e;
+
+    b64z_encoder_init(&e, buf_put_chars, &b);
+    b64z_encoder_write(&e, src, n);
+    b64z_encoder_finish(&e);            /* buf_put_chars cannot fail */
+    *out_len = b.len;
+    return b.len > b.cap ? B64Z_E_SPACE : B64Z_OK;
+}
+
+int b64z_decode(const char *src, size_t n,
+                uint8_t *dst, size_t cap, size_t *out_len)
+{
+    struct buf_sink     b = { dst, dst ? cap : 0, 0 };
+    struct b64z_decoder d;
+    int rc;
+
+    b64z_decoder_init(&d, buf_put_bytes, &b);
+    b64z_decoder_write(&d, src, n);
+    rc = b64z_decoder_finish(&d);       /* buf_put_bytes cannot fail */
+    *out_len = b.len;
+    if (rc != B64Z_OK)
+        return rc;
+    return b.len > b.cap ? B64Z_E_SPACE : B64Z_OK;
+}
+
+int b64z_decoded_len(const char *src, size_t n, size_t *out_len)
+{
+    int rc = b64z_decode(src, n, NULL, 0, out_len);
+    return rc == B64Z_E_SPACE ? B64Z_OK : rc;
+}

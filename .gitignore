@@ -1,0 +1,6 @@
+# Build outputs
+/b64z
+/test
+/test-hash
+/abi-bad
+*.o
