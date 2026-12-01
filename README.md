@@ -27,6 +27,12 @@ lacks the sanitizer runtimes, run the tests without them:
 make check SAN=
 ```
 
+To run all of `make check` as a 32-bit build (see [Portability](#portability)):
+
+```bash
+make check-32
+```
+
 To use the library, add `b64z.c` and `b64z.h` to your project. No other files are needed.
 
 ## Command line
@@ -282,17 +288,19 @@ with a 4 KB window would improve results by 12–35 points, but it would change 
 ## Testing
 
 `make check` builds the tests twice, with the default hash chains and with brute
-force (`HASH_BITS=0`), and
-runs them under AddressSanitizer and UBSan. It also checks that a caller built with
-different settings than the library fails to link, and that the CLI reports read
-errors, write errors and bad input correctly. The tests cover:
+force (`HASH_BITS=0`), and runs them under AddressSanitizer and UBSan. It also
+checks that a caller built with different settings than the library fails to link,
+and that the CLI ends its output with a newline, round-trips through a pipe and
+reports read errors, write errors and bad input correctly. `make check-32` runs all
+of that again as a 32-bit build. The tests cover:
 
 - hand-checked encodings against the format
 - every error code, including errors split across streaming calls and sticky errors
 - output delivered before a format error, streaming and one-shot, including a bad
   character in the middle of a literal run
 - a distinct `b64z_strerror` message for every code, and `b64z_max_encoded_len`
-  evaluating its argument once and agreeing with the macro
+  evaluating its argument once, agreeing with the macro and saturating instead of
+  wrapping
 - copy offsets at the limit of available history, before and after it reaches 128 bytes
 - encoder output batching: only full 64-character callbacks, apart from one partial
   flush per `write` and `finish`
@@ -303,6 +311,51 @@ errors, write errors and bad input correctly. The tests cover:
   match the one-shot output byte for byte
 - brute-force output matching a separate reference encoder byte for byte
 - 200,000 random strings fed to the decoder without crashing
+
+## Portability
+
+The code reads and writes single bytes only. It never reinterprets memory as wider
+integers, so it doesn't depend on byte order, and no state depends on the width of
+`size_t`. It needs C99, 8-bit bytes and an ASCII character set (see
+[Limitations](#limitations)).
+
+Tested with GCC 13.3, clang 18.1 and QEMU 8.2 user-mode emulation:
+
+| Platform | How | Result |
+|---|---|---|
+| x86-64 | native, GCC and clang | `make check` passes under ASan and UBSan (clang needs `SAN=` where its sanitizer runtime is missing) |
+| x86, 32-bit | native, `make check-32` | `make check` passes in full under ASan and UBSan; a 4.5 GiB stream round-trips exactly through the CLI |
+| PowerPC, 32-bit, big-endian | cross-compiled, run under `qemu-ppc` | both test builds pass, with UBSan and without sanitizers |
+| s390x, 64-bit, big-endian | cross-compiled, run under `qemu-s390x` | both test builds pass, with UBSan and without sanitizers |
+
+The encoded output is byte-identical on x86, PowerPC and s390x, and data encoded on
+any of them decodes exactly on the others. This was checked with 2 MB of text, a
+binary and 5 MB of generated data, across all nine encode/decode pairs.
+
+The 4.5 GiB stream was made of short random runs and copies, so a copy reaches
+across the 4 GiB mark. That matters because an earlier version of the decoder kept
+a `size_t` byte count, which on 32-bit targets wraps after 4 GiB. It rejected the
+same stream with `B64Z_E_OFFSET` two bytes past 4 GiB. The decoder now keeps no
+running count at all.
+
+To repeat the 32-bit tests, install a 32-bit toolchain (on Debian and Ubuntu,
+`gcc-multilib`) and run `make check-32`. Add `SAN=` if it has no 32-bit sanitizer
+runtimes.
+
+To run the tests on a big-endian target, cross-compile them and run them under
+QEMU. For 32-bit PowerPC on Debian or Ubuntu, with `gcc-powerpc-linux-gnu` and
+`qemu-user` installed:
+
+```bash
+powerpc-linux-gnu-gcc -std=c99 -O2 -o test-ppc test.c b64z.c
+qemu-ppc -L /usr/powerpc-linux-gnu ./test-ppc
+```
+
+Add `-DB64Z_HASH_BITS=0` to test brute force too. To add UBSan, use
+`-fsanitize=undefined -latomic`: 32-bit PowerPC's sanitizer runtime needs
+`libatomic`. AddressSanitizer does not run under QEMU user-mode emulation. On
+Ubuntu, `gcc-multilib` and the cross-compilers cannot be installed at the same
+time.
 
 ## Limitations
 

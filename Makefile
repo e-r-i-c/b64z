@@ -41,7 +41,18 @@ cli-check: b64z
 	 echo "cli-check: newline, round trip and error reporting ok" || \
 	 { echo "cli-check: FAIL"; exit 1; }
 
+# Run all of make check as a 32-bit (-m32) build. Needs a 32-bit toolchain,
+# such as gcc-multilib; add SAN= if it lacks 32-bit sanitizer runtimes.
+# Cleans before and after, even on failure, so 32-bit binaries are never
+# picked up later by a normal make check.
+check-32:
+	@printf '#include <errno.h>\n#include <stdio.h>\n#include <stdint.h>\n#include <string.h>\nint main(void) { return 0; }\n' | \
+	 $(CC) -m32 -x c -o /dev/null - 2>/dev/null || \
+	 { echo "check-32: $(CC) cannot build 32-bit programs (on Debian/Ubuntu, install gcc-multilib)"; exit 1; }
+	@$(MAKE) -s clean
+	@$(MAKE) check CFLAGS="$(CFLAGS) -m32"; rc=$$?; $(MAKE) -s clean; exit $$rc
+
 clean:
 	rm -f b64z test test-brute abi-bad *.o
 
-.PHONY: all check abi-check cli-check clean
+.PHONY: all check check-32 abi-check cli-check clean

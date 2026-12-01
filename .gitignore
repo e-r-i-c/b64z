@@ -2,5 +2,6 @@
 /b64z
 /test
 /test-brute
+/test-ppc
 /abi-bad
 *.o
