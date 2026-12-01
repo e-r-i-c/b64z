@@ -115,14 +115,14 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 #define B64Z_ENC_OUT 64
 
 /* Encoder match finder. Default 8.
- *   0     brute force: checks all 128 offsets. The smallest encoder (240
- *         bytes of state instead of 624), but only about 7-8 MB/s through
- *         the CLI.
- *   1..16 hash chains: a 2^N-byte table plus a 128-byte chain ring, walking
+ *   0     brute force: checks all 256 offsets. The smallest encoder (360
+ *         bytes of state instead of 872), but only about 5 MB/s through the
+ *         CLI.
+ *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring, walking
  *         up to B64Z_HASH_DEPTH candidates. The default, N=8 with depth 16
- *         (384 extra bytes), compressed 5-6x faster than brute force through
- *         the CLI, for at most 0.2 points worse ratio. Below 4 compresses
- *         noticeably worse; above 8 only gains speed. README.md has the
+ *         (512 extra bytes), compressed about 7x faster than brute force
+ *         through the CLI, for at most 0.4 points worse ratio. 4 compresses
+ *         about 1 point worse; above 8 gains nothing. README.md has the
  *         measurements.
  * Output stays valid for any decoder; it is just not byte-identical between
  * finders. Like B64Z_ENC_BUF, must match between library and users. */

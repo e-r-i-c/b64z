@@ -4,9 +4,16 @@ A tiny LZ77 compressor in the spirit of snappy, whose output is plain text: ever
 output character is from the base64 alphabet. It is written in C99 and tuned for
 small memory use and simple code rather than speed or compression ratio.
 
+> **Experimental format.** This branch (`experiment/offset-256`) lets copies reach
+> 256 bytes back instead of 128, with lengths of 3–10 instead of 3–18. Literals
+> are unchanged. Its streams are not compatible with those of `main`, and the stream
+> carries no version marker to tell them apart. See
+> [`experiments/literal-codes.md`](https://github.com/e-r-i-c/b64z/blob/experiment/literal-codes/experiments/literal-codes.md)
+> on the `experiment/literal-codes` branch for how this layout was chosen.
+
 - No heap allocation, ever. All state lives in caller-owned structs.
-- Streaming encoder (624 bytes of state, or 240 with the optional brute-force match
-  finder) and decoder (160 bytes), or one-shot calls.
+- Streaming encoder (872 bytes of state, or 360 with the optional brute-force match
+  finder) and decoder (288 bytes), or one-shot calls.
   Streams can be any length, including over 4 GiB on 32-bit targets.
 - Output is safe to embed anywhere base64 is: JSON, URLs (after escaping `+` and `/`), logs, email.
 - About 3.2 KB of code at `-Os` (4.6 KB at `-O2`), all in one `.c` file.
@@ -119,7 +126,7 @@ the end of every `write` or `finish` call that produced output:
 | | Callback type | Receives |
 |---|---|---|
 | Encoder | `b64z_enc_write_fn` | `const char *` encoded characters, up to 64 per call |
-| Decoder | `b64z_dec_write_fn` | `const uint8_t *` decoded bytes, up to 128 per call |
+| Decoder | `b64z_dec_write_fn` | `const uint8_t *` decoded bytes, up to 256 per call |
 
 Rules:
 
@@ -174,14 +181,14 @@ sym[1..] the bytes, packed most significant bit first into 6-bit symbols;
 
 ```
 sym[0]   [5]   = 0
-         [4:1] = length − 3                 length 3–18
-         [0]   = bit 6 of (offset − 1)
-sym[1]   [5:0] = bits 5–0 of (offset − 1)   offset 1–128
+         [4:2] = length − 3                 length 3–10
+         [1:0] = bits 7–6 of (offset − 1)
+sym[1]   [5:0] = bits 5–0 of (offset − 1)   offset 1–256
 ```
 
 A copy repeats `length` bytes starting `offset` bytes back in the output. An offset
 smaller than the length is legal and repeats the overlap, so `aaaaaaaaaaa` encodes
-as `gYQOA`: a 1-byte literal plus one 10-byte copy at offset 1.
+as `gYQcA`: a 1-byte literal plus one 10-byte copy at offset 1.
 
 Each token sequence has exactly one valid encoding, because the decoder rejects
 nonzero padding bits. Worst-case output, for data that does not
@@ -194,15 +201,15 @@ Define these with `-D`. `B64Z_HASH_BITS` and `B64Z_ENC_BUF` change the size of
 `struct b64z_encoder`, so they must have the same value when compiling `b64z.c` and
 any code that includes `b64z.h`. This is enforced at link time: the encoder
 functions are renamed after the settings (for example `b64z_encoder_init` becomes
-`b64z_encoder_init_h8_b146`), so a mismatch fails with an undefined reference
+`b64z_encoder_init_h8_b266`), so a mismatch fails with an undefined reference
 instead of corrupting memory. `make check` includes a test that a mismatched build
 refuses to link.
 
 | Option | Default | Effect |
 |---|---|---|
-| `B64Z_HASH_BITS` | `8` | Match finder. `1`–`16` = hash chains with a 2^N-byte table plus a 128-byte chain ring; the default `8` suits most uses, `6` saves 192 B for the same compression, and below `4` compresses noticeably worse. `0` = brute force over all 128 offsets: the smallest encoder (240 B of state instead of 624) and slightly better compression, but 5–6× slower. See [Memory](#memory) and [Performance](#performance). |
+| `B64Z_HASH_BITS` | `8` | Match finder. `1`–`16` = hash chains with a 2^N-byte table plus a 256-byte chain ring; the default `8` suits most uses, `6` saves 192 B for nearly the same compression, and `4` compresses about 1 point worse. `0` = brute force over all 256 offsets: the smallest encoder (360 B of state instead of 872) and slightly better compression on binaries, but about 7× slower. See [Memory](#memory) and [Performance](#performance). |
 | `B64Z_HASH_DEPTH` | `16` | Maximum chain candidates checked per position (hash builds only). |
-| `B64Z_ENC_BUF` | `146` | Encoder buffer, at least 146 (window plus longest copy). Larger means fewer `memmove`s; this matters only in hash builds. Must be a plain decimal integer, since it becomes part of symbol names. |
+| `B64Z_ENC_BUF` | `266` | Encoder buffer, at least 266 (window plus longest copy). Larger means fewer `memmove`s, which makes hash builds noticeably faster. Must be a plain decimal integer, since it becomes part of symbol names. |
 
 All builds produce streams any decoder can read. Brute force and hash chains do not
 produce byte-identical output, though.
@@ -212,27 +219,28 @@ produce byte-identical output, though.
 The library never uses the heap: `b64z.o` references no allocator, and Valgrind
 reports 0 allocations for both the one-shot and streaming APIs in every build.
 
-Encoder memory by build. `ENC_BUF` is the default 146 unless stated.
+Encoder memory by build. `ENC_BUF` is the default 266 unless stated.
 
 | `B64Z_HASH_BITS` | Encoder state | `b64z_encode` stack | Streaming encoder stack |
 |---|---|---|---|
-| `0`, brute force | 240 B | 544 B | ≤ 224 B |
-| `1` | 368 B | 688 B | ≤ 240 B |
-| `2` | 376 B | 688 B | ≤ 240 B |
-| `4` | 384 B | 704 B | ≤ 240 B |
-| `6` | 432 B | 752 B | ≤ 240 B |
-| `8` (default) | 624 B | 944 B | ≤ 240 B |
-| `10` | 1,392 B | 1,712 B | ≤ 240 B |
-| `12` | 4,464 B | 4,784 B | ≤ 240 B |
-| `14` | 16,752 B | 17,088 B | ≤ 240 B |
-| `16` | 65,904 B | 66,240 B | ≤ 240 B |
-| `8`, with `ENC_BUF=1000` | 1,480 B | 1,792 B | ≤ 240 B |
+| `0`, brute force | 360 B | 656 B | ≤ 224 B |
+| `4` | 632 B | 944 B | ≤ 240 B |
+| `6` | 680 B | 992 B | ≤ 240 B |
+| `8` (default) | 872 B | 1,184 B | ≤ 240 B |
+| `10` | 1,640 B | 1,952 B | ≤ 240 B |
+| `12` | 4,712 B | 5,024 B | ≤ 240 B |
+| `16` | 66,152 B | 66,480 B | ≤ 240 B |
+| `8`, with `ENC_BUF=1024` | 1,632 B | 1,952 B | ≤ 240 B |
 
-A hash build adds a 128-byte chain ring and a 2^N-byte table to the brute-force
-encoder, plus a few bytes of bookkeeping. The table dominates from 10 bits up.
+A hash build adds a 256-byte chain ring and a 2^N-byte table to the brute-force
+encoder. Entries stay 1 byte: they hold stream positions mod 256, and a computed
+distance of 0 is read as 256, the widest offset.
 
-The decoder is the same in every build: 160 B of state, 320 B of stack for
-`b64z_decode` and ≤ 80 B for the streaming calls.
+The decoder is the same in every build: 288 B of state, most of it the 256-byte
+history ring, 432 B of stack for `b64z_decode` and ≤ 80 B for the streaming calls.
+
+For comparison, `main`'s format, with its 128-byte window, needs 160 B for the
+decoder, 624 B for the default encoder and 240 B for brute force.
 
 Every struct field is the narrowest type that holds its range. What remains beyond
 the buffers is mostly the callback pointer and its context pointer.
@@ -247,43 +255,49 @@ heap use is glibc's 8 KB of stdio buffers.
 ## Performance
 
 Compressing 10 MB of text (licences and C headers) and 20 MB of binaries from `/bin`
-through the CLI, with the default `B64Z_HASH_DEPTH` of 16. Size is a percentage of
-plain base64 of the same input; lower is better. Times are the best of three runs,
-and differences under about 5% are noise.
+through the CLI, with the default `B64Z_HASH_DEPTH` of 16 unless stated. Size is a
+percentage of plain base64 of the same input; lower is better. Times are the best
+of three runs, and differences under about 5% are noise. `main`'s rows were measured
+in the same run, on the same files.
 
-| `B64Z_HASH_BITS` | Text size | Text time | Binaries size | Binaries time |
+| Build | Text size | Text time | Binaries size | Binaries time |
 |---|---|---|---|---|
-| `0`, brute force | 50.43% | 1.32 s | 60.55% | 2.73 s |
-| `1` | 88.54% | 0.62 s | 71.44% | 0.98 s |
-| `2` | 59.15% | 0.40 s | 64.86% | 0.84 s |
-| `4` | 50.46% | 0.32 s | 60.78% | 0.74 s |
-| `6` | 50.43% | 0.23 s | 60.70% | 0.54 s |
-| `8` (default) | 50.43% | 0.20 s | 60.68% | 0.49 s |
-| `10` | 50.43% | 0.18 s | 60.68% | 0.49 s |
-| `12` | 50.43% | 0.18 s | 60.68% | 0.45 s |
-| `14` | 50.43% | 0.17 s | 60.68% | 0.42 s |
-| `16` | 50.43% | 0.17 s | 60.68% | 0.44 s |
-| `8`, with `ENC_BUF=1000` | 50.43% | 0.13 s | 60.68% | 0.33 s |
+| `HASH_BITS=0`, brute force | 50.18% | 1.80 s | 58.82% | 3.79 s |
+| `HASH_BITS=4` | 50.89% | 0.36 s | 59.88% | 0.86 s |
+| `HASH_BITS=6` | 50.19% | 0.25 s | 59.31% | 0.64 s |
+| `HASH_BITS=8` (default) | 50.18% | 0.23 s | 59.23% | 0.56 s |
+| `HASH_BITS=10` | 50.18% | 0.27 s | 59.19% | 0.55 s |
+| `HASH_BITS=12` | 50.18% | 0.24 s | 59.19% | 0.56 s |
+| `HASH_BITS=16` | 50.18% | 0.21 s | 59.19% | 0.53 s |
+| `HASH_BITS=8`, `HASH_DEPTH=32` | 50.18% | 0.23 s | 59.10% | 0.58 s |
+| `HASH_BITS=8`, `HASH_DEPTH=64` | 50.18% | 0.23 s | 58.95% | 0.64 s |
+| `HASH_BITS=8`, `ENC_BUF=1024` | 50.18% | 0.16 s | 59.23% | 0.39 s |
+| `main`'s format, default build | 54.35% | 0.21 s | 60.68% | 0.48 s |
+| `main`'s format, brute force | 54.35% | 1.41 s | 60.55% | 2.67 s |
 
-- **Below 4 bits, compression suffers.** With only 2 or 4 table entries, most
-  positions share a chain, and checking 16 candidates reaches only the most recent
-  few positions. At 1 bit, text comes out 38 points worse than brute force.
-- **From 4 bits up, compression is within 0.25 points of brute force,** and from 8
-  bits up the output for both inputs is identical.
-- **Above 8 bits, a bigger table only buys speed,** 10–15% at most, by making chains
-  shorter, while the encoder grows from 624 B to 64 KB.
-- **Recommendation:** keep the default `8` in general. Use `6` if memory is tight: it
-  saves 192 B for the same compression and is 10–15% slower. Use `0` only for the
-  smallest possible encoder, when compression speed doesn't matter. Raising
-  `ENC_BUF` is a cheaper way to gain speed than going above 8 bits.
+- **Against `main`'s format,** this one is 4.2 points smaller on this text and 1.5
+  on the binaries (1.7 with brute force). On less repetitive text the gain is larger:
+  10–11 points on licence texts alone. The default encoder is 10–15% slower, and
+  brute force 30–40% slower, since it checks twice as many offsets.
+- **From 6 bits up, compression is within 0.1 points of the default.** 4 bits is
+  about 1 point worse on binaries.
+- **Deeper chains close the gap to brute force on binaries** (59.23% at depth 16,
+  58.95% at 64, 58.82% for brute force) at a small cost in speed. Text is
+  unaffected.
+- **Above 8 bits, a bigger table buys nothing:** with a 256-byte window, chains are
+  already short. Moving less data does help: `ENC_BUF=1024` compresses about 30%
+  faster for 760 B more state.
+- **Recommendation:** keep the default `8`. Use `6` if memory is tight, `0` for the
+  smallest encoder when compression speed doesn't matter, and `ENC_BUF=1024` for
+  speed.
 
-Decompression takes 0.16–0.18 s for the 20 MB of binaries, about 115 MB/s, in every
-build.
+Decompression takes 0.16–0.19 s for the 20 MB of binaries, about 110–120 MB/s, in
+every build.
 
-Compression is limited mainly by the format's 128-byte window and 18-byte maximum
-copy, not by the search: brute force already finds the longest match in the window,
-and an optimal parse would gain only about 0.5 points. A 3-symbol long-copy token
-with a 4 KB window would improve results by 12–35 points, but it would change the format.
+Compression is limited mainly by the format's 256-byte window and 10-byte maximum
+copy. The format experiments on the `experiment/literal-codes` branch found a
+512-byte window about 2 points better again on this text, and a 3-symbol long-copy
+token much better still, each at a larger memory cost.
 
 ## Testing
 
@@ -301,7 +315,8 @@ of that again as a 32-bit build. The tests cover:
 - a distinct `b64z_strerror` message for every code, and `b64z_max_encoded_len`
   evaluating its argument once, agreeing with the macro and saturating instead of
   wrapping
-- copy offsets at the limit of available history, before and after it reaches 128 bytes
+- copy offsets at the limit of available history, before and after it reaches 256
+  bytes, including the largest copy code (length 10, offset 256)
 - encoder output batching: only full 64-character callbacks, apart from one partial
   flush per `write` and `finish`
 - write-callback failure in the encoder and decoder
@@ -334,9 +349,9 @@ binary and 5 MB of generated data, across all nine encode/decode pairs.
 
 The 4.5 GiB stream was made of short random runs and copies, so a copy reaches
 across the 4 GiB mark. That matters because an earlier version of the decoder kept
-a `size_t` byte count, which on 32-bit targets wraps after 4 GiB. It rejected the
-same stream with `B64Z_E_OFFSET` two bytes past 4 GiB. The decoder now keeps no
-running count at all.
+a `size_t` byte count, which on 32-bit targets wraps after 4 GiB. Tested on `main`'s
+format, it rejected such a stream with `B64Z_E_OFFSET` two bytes past 4 GiB. The
+decoder now keeps no running count at all.
 
 To repeat the 32-bit tests, install a 32-bit toolchain (on Debian and Ubuntu,
 `gcc-multilib`) and run `make check-32`. Add `SAN=` if it has no 32-bit sanitizer
