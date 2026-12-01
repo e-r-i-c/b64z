@@ -149,15 +149,24 @@ Before pushing:
   instead of 624. Its `experiments/` directory holds
   the format simulators (`formatsim.c`, `copysim.c`) and `literal-codes.md`, which
   records every layout tried and why this one won.
+- **`experiment/offset-256`:** the smallest format change, fully implemented, tested
+  and documented, but **not merged**. Literals unchanged (1–32); copies of 3–10
+  bytes up to 256 back, with the copy's first symbol being `0` + 3 length bits + the
+  top 2 offset bits. Hash chains keep 1-byte entries by reading a distance of 0
+  mod 256 as 256. Its streams are incompatible with `main`'s. Measured against
+  `main` on the same files: 4.2 points better on the README's text and 1.5 on its
+  binaries, for a decoder of 288 B instead of 160 and a default encoder of 872 B
+  instead of 624, compressing 10–15% slower.
 
 ## Open decisions: the owner's call, don't decide them yourself
 
 1. **Whether to change the format, and to which window.** Evaluated in
    `experiments/literal-codes.md` on the branch:
-   - Copies reaching 256 back (simulated only): about 4–6 points better on the
-     README's text, for roughly 290 B of decoder state instead of 160. The
-     smallest change keeps literals 1–32 and reshapes copies to 3–10 bytes.
-   - The branch's 512-back format (implemented): about 7 points better, for 544 B.
+   - `experiment/offset-256` (implemented): 4.2 points better on the README's
+     text, for 288 B of decoder state instead of 160. Simulation says giving
+     up some literal lengths (12–24 instead of 32) would add 1–2 points more.
+   - `experiment/literal-codes`, reaching 512 back (implemented): about 7 points
+     better, for 544 B.
 
    Memory is the top priority, so this is a trade-off for the owner.
 2. **A version marker.** Streams have no header, magic number or version. Any format
