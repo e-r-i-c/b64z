@@ -93,8 +93,8 @@ Before pushing:
 
 ## How the numbers were measured
 
-- **Test data.** The README's figures use files built on a stock Ubuntu 24.04
-  container, so they depend on that machine:
+- **Test data.** The README's figures use files built from system files on an
+  Ubuntu 24.04 container, so they depend on that machine:
 
   ```bash
   cat /bin/* 2>/dev/null | head -c 20000000 > bin20m
@@ -102,6 +102,11 @@ Before pushing:
    find /usr/include -name '*.h' -exec cat {} + 2>/dev/null) | head -c 10000000 > text10m
   ```
 
+  **These files drift.** Installing packages adds files to `/usr/share/doc` and
+  `/usr/include`, which changes `text10m`. After this session's installs, `main`'s
+  format measures 54.35% on it instead of the README's 50.43%. Only compare figures
+  measured on the same copy of the files: regenerate them and re-measure every row
+  you compare.
 - **Size** is reported as a percentage of plain base64 of the same input, excluding
   the CLI's trailing newline.
 - **Time** is the best of three runs with `/usr/bin/time` (from the `time` package).
@@ -137,17 +142,24 @@ Before pushing:
 - **`experiment/literal-codes`:** an alternative format, fully implemented, tested
   and documented, but **not merged**. Literal runs of 1–16 bytes and copies of 3–8
   bytes up to 512 back, with first symbols 0–47 starting copies and 48–63 starting
-  literals. Its streams are incompatible with `main`'s. On the README's data it
-  compresses about 3 points better on text and 3.6 on binaries, up to 16 points on
-  less repetitive text, for about 3.5 times the memory: decoder 544 B instead of
-  160, default encoder 2,152 B instead of 624. Its `experiments/` directory holds
+  literals. Its streams are incompatible with `main`'s. Measured on the same files
+  as `main`, it compresses about 7 points better on the README's text and 3.6 on its
+  binaries, and up to 16 points better on less repetitive text. The cost is about
+  3.5 times the memory: decoder 544 B instead of 160, default encoder 2,152 B
+  instead of 624. Its `experiments/` directory holds
   the format simulators (`formatsim.c`, `copysim.c`) and `literal-codes.md`, which
   records every layout tried and why this one won.
 
 ## Open decisions: the owner's call, don't decide them yourself
 
-1. **Whether to merge `experiment/literal-codes`.** It trades memory for ratio, and
-   memory is the top priority.
+1. **Whether to change the format, and to which window.** Evaluated in
+   `experiments/literal-codes.md` on the branch:
+   - Copies reaching 256 back (simulated only): about 4–6 points better on the
+     README's text, for roughly 290 B of decoder state instead of 160. The
+     smallest change keeps literals 1–32 and reshapes copies to 3–10 bytes.
+   - The branch's 512-back format (implemented): about 7 points better, for 544 B.
+
+   Memory is the top priority, so this is a trade-off for the owner.
 2. **A version marker.** Streams have no header, magic number or version. Any format
    change makes old and new streams indistinguishable. A one-symbol stream header
    was proposed, which could also carry a "short copies only" profile flag so that
