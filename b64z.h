@@ -114,20 +114,20 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 /* Encoder output staging buffer, in chars. Fixed. */
 #define B64Z_ENC_OUT 64
 
-/* Encoder match finder. Default 8.
+/* Encoder match finder. Default 6.
  *   0     brute force: checks all 256 offsets. The smallest encoder (360
- *         bytes of state instead of 872), but only about 4.5 MB/s through
+ *         bytes of state instead of 680), but only about 4.5 MB/s through
  *         the CLI.
  *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring, walking
- *         up to B64Z_HASH_DEPTH candidates. The default, N=8 with depth 16
- *         (512 extra bytes), compressed 8-9x faster than brute force through
- *         the CLI, for at most 0.9 points worse ratio (0.2 at depth 64). 4
- *         compresses about 0.7 points worse; above 8 gains nothing.
- *         README.md has the measurements.
+ *         up to B64Z_HASH_DEPTH candidates. The default, N=6 with depth 16
+ *         (320 extra bytes), compressed 7-8x faster than brute force through
+ *         the CLI, for at most 1 point worse ratio. 8 is about 10% faster for
+ *         192 more bytes; 4 compresses about 0.7 points worse; above 8 gains
+ *         nothing. README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between
  * finders. Like B64Z_ENC_BUF, must match between library and users. */
 #ifndef B64Z_HASH_BITS
-#define B64Z_HASH_BITS 8
+#define B64Z_HASH_BITS 6
 #endif
 #ifndef B64Z_HASH_DEPTH
 #define B64Z_HASH_DEPTH 16
@@ -147,7 +147,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 
 /* B64Z_HASH_BITS and B64Z_ENC_BUF change the size of struct b64z_encoder.
  * The encoder functions are therefore renamed after them, e.g.
- * b64z_encoder_init becomes b64z_encoder_init_h8_b268, so code compiled
+ * b64z_encoder_init becomes b64z_encoder_init_h6_b268, so code compiled
  * with different settings than the library fails to link instead of
  * corrupting memory. (B64Z_HASH_DEPTH changes no layout and is not part of
  * the name.) */
