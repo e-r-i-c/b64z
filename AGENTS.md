@@ -151,8 +151,8 @@ Before pushing:
   current format is 5.5 points smaller on the README's text and 1.9 on its binaries,
   for 128 B more decoder and 56 B more default encoder state, and compresses about
   25% slower. Its streams are not compatible with the current format's.
-- **`experiment/offset-256`:** the branch the current format was developed on.
-  Delete it once merged.
+- **`experiment/offset-256`:** the branch the current format was developed on,
+  merged into `main` by fast-forward. It can be deleted.
 - **`experiment/literal-codes`:** an alternative format, fully implemented and
   tested, **not merged**: literal runs of 1–16 bytes and copies of 3–8 bytes up to
   512 back. It is based on the previous format's code, not the current one. It
@@ -164,11 +164,13 @@ Before pushing:
 
 ## Open decisions: the owner's call, don't decide them yourself
 
-1. **A version marker.** Streams have no header, magic number or version, and the
-   format has already changed once: streams from before the 256-back format can't be
-   told apart from current ones. A one-symbol stream header was proposed, which
-   could also carry a "short copies only" profile flag so that small decoders can
-   reject streams they can't handle. Nothing is implemented.
+1. **A version marker.** Streams have no header, magic number or version, so
+   streams from before the 256-back format can't be told apart from current ones.
+   **The owner has said format compatibility is no concern,** so format changes
+   don't need to preserve or detect old streams. A one-symbol stream header was
+   proposed, which could also carry a "short copies only" profile flag so that small
+   decoders can reject streams they can't handle. Nothing is implemented; raise it
+   only if the owner asks.
 2. **A wider window.** The 512-back layout on `experiment/literal-codes` is still
    available, for about 1.4 points more on text, at twice the decoder memory and
    over 3 times the encoder memory.
