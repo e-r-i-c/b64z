@@ -240,3 +240,7 @@ errors, write errors and bad input correctly. The tests cover:
 - The decoder's character lookup assumes ASCII.
 - There is no checksum or length header. A corrupted stream either fails to decode
   or decodes to wrong bytes.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
