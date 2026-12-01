@@ -56,7 +56,7 @@ static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
 
     if (count == 0)
         return;
-    enc_put(e, 0x20 | (count - 1));
+    enc_put(e, B64Z_COPY_CODES - 1 + count);           /* 40..63 */
     for (size_t k = 0; k < count; k++) {
         acc   = (acc << 8) | p[k];
         bits += 8;
@@ -265,14 +265,15 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
 {
     if (d->need == 0) {                                 /* token header */
         d->hdr  = (uint8_t)v;
-        d->need = (uint8_t)(v & 0x20 ? (((v & 0x1f) + 1) * 4 + 2) / 3 : 1);
+        d->need = (uint8_t)(v >= B64Z_COPY_CODES        /* ceil(8c/6) */
+                            ? ((v - (B64Z_COPY_CODES - 1)) * 4 + 2) / 3 : 1);
         d->acc  = 0;
         d->bits = 0;
         return B64Z_OK;
     }
     d->need--;
 
-    if (d->hdr & 0x20) {                                /* literal payload */
+    if (d->hdr >= B64Z_COPY_CODES) {                    /* literal payload */
         unsigned acc  = (unsigned)d->acc << 6 | v;      /* at most 10 bits */
         unsigned bits = d->bits + 6u;
         if (bits >= 8) {

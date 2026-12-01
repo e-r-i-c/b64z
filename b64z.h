@@ -3,19 +3,18 @@
  * b64z - a tiny LZ77 compressor (snappy-like) whose output is a string of
  * base64-alphabet characters. Each character carries one 6-bit symbol.
  *
- * Stream = sequence of tokens, no header, no terminator.
+ * Stream = sequence of tokens, no header, no terminator. sym[0] of each
+ * token says which kind it is:
  *
- *   Literal run (1 + ceil(8*count/6) symbols):
- *     sym[0]   [5]   = 1
- *              [4:0] = count - 1          (count 1..32)
- *     sym[1..] the literal bytes packed MSB-first into 6-bit symbols;
- *              the final symbol is zero-padded in its low bits.
- *
- *   Copy (2 symbols):
- *     sym[0]   [5]   = 0
- *              [4:2] = length - 3         (length 3..10)
+ *   Copy (2 symbols), sym[0] = 0..39:
+ *     sym[0]   [5:2] = length - 3         (0..9: length 3..12)
  *              [1:0] = (offset - 1) bits 7..6
  *     sym[1]   [5:0] = (offset - 1) bits 5..0   (offset 1..256)
+ *
+ *   Literal run (1 + ceil(8*count/6) symbols), sym[0] = 40..63:
+ *     sym[0]   = 39 + count               (count 1..24)
+ *     sym[1..] the literal bytes packed MSB-first into 6-bit symbols;
+ *              the final symbol is zero-padded in its low bits.
  *     Copies `length` bytes starting `offset` bytes back in the output.
  *     offset < length is legal (overlapping copy, i.e. run-length).
  *
@@ -40,13 +39,14 @@ enum {
     B64Z_E_WRITE  = -6  /* the write callback reported failure            */
 };
 
-#define B64Z_MAX_LITERAL 32
+#define B64Z_MAX_LITERAL 24
 #define B64Z_MIN_COPY     3
-#define B64Z_MAX_COPY    10
+#define B64Z_MAX_COPY    12
 #define B64Z_WINDOW     256
+#define B64Z_COPY_CODES  40   /* sym[0] values below this start a copy */
 
-/* Worst-case encoded length (all literals) for n input bytes: 44 symbols per
- * full 32-byte run, plus a header and ceil(8r/6) symbols for a partial run.
+/* Worst-case encoded length (all literals) for n input bytes: 33 symbols per
+ * full 24-byte run, plus a header and ceil(8r/6) symbols for a partial run.
  * Not NUL-terminated.
  *
  * The macro is a constant expression, for sizing static arrays, but it
@@ -54,12 +54,12 @@ enum {
  * and it wraps for n above about SIZE_MAX / 1.375. Anywhere else, use the
  * function: it evaluates n once and returns SIZE_MAX instead of wrapping. */
 #define B64Z_MAX_ENCODED_LEN(n) \
-    ((n) / 32 * 44 + ((n) % 32 ? 1 + (4 * ((n) % 32) + 2) / 3 : 0))
+    ((n) / 24 * 33 + ((n) % 24 ? 1 + (4 * ((n) % 24) + 2) / 3 : 0))
 
 static inline size_t b64z_max_encoded_len(size_t n)
 {
-    /* The partial-run term adds at most 43, so this bound leaves room. */
-    if (n / 32 > (SIZE_MAX - 44) / 44)
+    /* The partial-run term adds at most 32, so this bound leaves room. */
+    if (n / 24 > (SIZE_MAX - 33) / 33)
         return SIZE_MAX;
     return B64Z_MAX_ENCODED_LEN(n);
 }
@@ -104,11 +104,11 @@ int b64z_decoded_len(const char *src, size_t n, size_t *out_len);
 typedef int (*b64z_enc_write_fn)(void *ctx, const char *data, size_t len);
 typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 
-/* Encoder lookahead buffer. Must be >= B64Z_WINDOW + B64Z_MAX_COPY (266).
+/* Encoder lookahead buffer. Must be >= B64Z_WINDOW + B64Z_MAX_COPY (268).
  * Larger values trade memory for fewer memmoves; output is identical.
  * Must be a plain decimal integer (it becomes part of symbol names). */
 #ifndef B64Z_ENC_BUF
-#define B64Z_ENC_BUF 266
+#define B64Z_ENC_BUF 268
 #endif
 
 /* Encoder output staging buffer, in chars. Fixed. */
@@ -136,7 +136,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 /* Checked here, before the structs use them, so a bad value gets a readable
  * message in any C version rather than an odd array-size error. */
 #if B64Z_ENC_BUF < B64Z_WINDOW + B64Z_MAX_COPY || B64Z_ENC_BUF > 65535
-#error "B64Z_ENC_BUF must be between 266 (window + longest copy) and 65535"
+#error "B64Z_ENC_BUF must be between 268 (window + longest copy) and 65535"
 #endif
 #if B64Z_HASH_BITS < 0 || B64Z_HASH_BITS > 16
 #error "B64Z_HASH_BITS must be between 0 (brute force) and 16"
@@ -147,7 +147,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 
 /* B64Z_HASH_BITS and B64Z_ENC_BUF change the size of struct b64z_encoder.
  * The encoder functions are therefore renamed after them, e.g.
- * b64z_encoder_init becomes b64z_encoder_init_h8_b266, so code compiled
+ * b64z_encoder_init becomes b64z_encoder_init_h8_b268, so code compiled
  * with different settings than the library fails to link instead of
  * corrupting memory. (B64Z_HASH_DEPTH changes no layout and is not part of
  * the name.) */

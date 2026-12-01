@@ -35,7 +35,7 @@ abi-check:
 cli-check: b64z
 	@printf 'hello' | ./b64z -c | wc -l | grep -q '^ *1$$' && \
 	 printf 'hello' | ./b64z -c | ./b64z -d | grep -qx 'hello' && \
-	 printf 'gQR' | ./b64z -d 2>&1 >/dev/null | grep -q 'padding' && \
+	 printf 'oQR' | ./b64z -d 2>&1 >/dev/null | grep -q 'padding' && \
 	 ./b64z -c < / 2>&1 >/dev/null | grep -q 'read error' && \
 	 ./b64z -c < b64z.c 2>&1 >/dev/full | grep -q 'write error' && \
 	 echo "cli-check: newline, round trip and error reporting ok" || \

@@ -16,8 +16,8 @@ static size_t ref_lits(char *o, const uint8_t *p, size_t n)
 {
     size_t len = 0;
     while (n) {
-        size_t c = n < 32 ? n : 32; unsigned acc = 0, bits = 0;
-        o[len++] = AB[32 | (c - 1)];
+        size_t c = n < 24 ? n : 24; unsigned acc = 0, bits = 0;
+        o[len++] = AB[39 + c];
         for (size_t k = 0; k < c; k++) {
             acc = acc << 8 | p[k]; bits += 8;
             while (bits >= 6) { bits -= 6; o[len++] = AB[acc >> bits]; acc &= (1u << bits) - 1; }
@@ -31,7 +31,7 @@ static size_t ref_encode(const uint8_t *s, size_t n, char *o)
 {
     size_t i = 0, lit = 0, len = 0;
     while (i < n) {
-        size_t ml = n - i < 10 ? n - i : 10, mo = i < 256 ? i : 256, best = 0, boff = 0;
+        size_t ml = n - i < 12 ? n - i : 12, mo = i < 256 ? i : 256, best = 0, boff = 0;
         for (size_t off = 1; off <= mo && best < ml; off++) {
             size_t k = 0; while (k < ml && s[i + k] == s[i - off + k]) k++;
             if (k > best) { best = k; boff = off; }
@@ -110,27 +110,27 @@ int main(void)
 
     /* Hand-checked vectors against the spec. */
     b64z_encode((const uint8_t *)"A", 1, out, sizeof out, &len);
-    CHECK(len == 3 && memcmp(out, "gQQ", 3) == 0);
+    CHECK(len == 3 && memcmp(out, "oQQ", 3) == 0);       /* literal, sym[0] 40 */
     b64z_encode((const uint8_t *)"aaaaaaaaaaa", 11, out, sizeof out, &len);
     out[len] = 0;
-    CHECK(strcmp(out, "gYQcA") == 0);       /* lit 'a', copy 10 @1 (sym[0] 28) */
+    CHECK(strcmp(out, "oYQcA") == 0);       /* lit 'a', copy 10 @1 (sym[0] 28) */
     if (!B64Z_HASH_BITS) printf("finder: brute force\n");
     else printf("finder: hash chains, %d bits, depth %d\n", B64Z_HASH_BITS, B64Z_HASH_DEPTH);
     memset(src, 'a', 20);
     b64z_encode(src, 20, out, sizeof out, &len);
     out[len] = 0;
-    CHECK(strcmp(out, "gYQcAYA") == 0);    /* lit, copy 10 @1, copy 9 @1 */
+    CHECK(strcmp(out, "oYQkAQA") == 0);    /* lit, copy 12 @1, copy 7 @1 */
 
     /* Error cases, one-shot and split across streaming calls. */
     CHECK(b64z_decoded_len("AA", 2, &len) == B64Z_E_OFFSET);
-    CHECK(b64z_decoded_len("gQ", 2, &len) == B64Z_E_TRUNC);
-    CHECK(b64z_decoded_len("gQR", 3, &len) == B64Z_E_PAD);
-    CHECK(b64z_decoded_len("gQ=", 3, &len) == B64Z_E_CHAR);
-    CHECK(b64z_decoded_len("gQQA", 4, &len) == B64Z_E_TRUNC);
+    CHECK(b64z_decoded_len("oQ", 2, &len) == B64Z_E_TRUNC);
+    CHECK(b64z_decoded_len("oQR", 3, &len) == B64Z_E_PAD);
+    CHECK(b64z_decoded_len("oQ=", 3, &len) == B64Z_E_CHAR);
+    CHECK(b64z_decoded_len("oQQA", 4, &len) == B64Z_E_TRUNC);
     {
         struct b64z_decoder d; struct sink s = { dec, 0, 0, 0, 0 };
         b64z_decoder_init(&d, sink_bytes, &s);
-        CHECK(b64z_decoder_write(&d, "g", 1) == B64Z_OK);
+        CHECK(b64z_decoder_write(&d, "o", 1) == B64Z_OK);
         CHECK(b64z_decoder_write(&d, "Q", 1) == B64Z_OK);
         CHECK(b64z_decoder_finish(&d) == B64Z_E_TRUNC);
         CHECK(b64z_decoder_write(&d, "Q", 1) == B64Z_E_TRUNC);  /* sticky */
@@ -139,8 +139,8 @@ int main(void)
     /* Copy offsets are checked against available history, which saturates
      * at 256: "hello" + copy(len 3, off 5) is fine, off 6 is not; after 200
      * bytes, off 128 and off 200 are fine and off 201 is not; after 600
-     * bytes, off 256 is fine, including the largest copy code (sym[0] 31:
-     * length 10, offset 256). */
+     * bytes, off 256 is fine, including the largest copy code (sym[0] 39:
+     * length 12, offset 256). */
     {
         char   s[1200];
         size_t sl;
@@ -164,9 +164,9 @@ int main(void)
         memcpy(s + sl, "D/", 2);                      /* len 3, off 256 */
         CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 603 &&
               memcmp(dec + 600, src + 344, 3) == 0);
-        memcpy(s + sl, "f/", 2);                      /* len 10, off 256 */
-        CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 610 &&
-              memcmp(dec + 600, src + 344, 10) == 0);
+        memcpy(s + sl, "n/", 2);                      /* len 12, off 256 */
+        CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 612 &&
+              memcmp(dec + 600, src + 344, 12) == 0);
     }
 
     /* Encoder batches output: every callback gets a full 64 chars, except
@@ -189,7 +189,7 @@ int main(void)
 
     /* The size function saturates instead of wrapping. */
     {
-        size_t edge = (SIZE_MAX - 44) / 44 * 32 + 31;   /* largest n not saturated */
+        size_t edge = (SIZE_MAX - 33) / 33 * 24 + 23;   /* largest n not saturated */
         CHECK(b64z_max_encoded_len(edge) == B64Z_MAX_ENCODED_LEN(edge));
         CHECK(b64z_max_encoded_len(edge) > edge);
         CHECK(b64z_max_encoded_len(edge + 1) == SIZE_MAX);
