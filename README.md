@@ -5,8 +5,8 @@ output character is from the base64 alphabet. It is written in C99 and tuned for
 small memory use and simple code rather than speed or compression ratio.
 
 > **Experimental format.** This branch (`experiment/offset-256`) lets copies reach
-> 256 bytes back instead of 128, with lengths of 3–10 instead of 3–18. Literals
-> are unchanged. Its streams are not compatible with those of `main`, and the stream
+> 256 bytes back instead of 128, with lengths of 3–12 instead of 3–18, and limits
+> literal runs to 1–24 bytes instead of 1–32. Its streams are not compatible with those of `main`, and the stream
 > carries no version marker to tell them apart. See
 > [`experiments/literal-codes.md`](https://github.com/e-r-i-c/b64z/blob/experiment/literal-codes/experiments/literal-codes.md)
 > on the `experiment/literal-codes` branch for how this layout was chosen.
@@ -166,34 +166,33 @@ strings are dropped.
 
 The stream is a sequence of tokens with no header and no terminator. Each character
 carries one 6-bit symbol, using the standard RFC 4648 alphabet
-`A–Z a–z 0–9 + /` with no `=` padding.
+`A–Z a–z 0–9 + /` with no `=` padding. The first symbol of each token, `sym[0]`,
+says which kind it is.
 
-**Literal run:** 1 + ⌈8·count/6⌉ symbols
-
-```
-sym[0]   [5]   = 1
-         [4:0] = count − 1                  count 1–32
-sym[1..] the bytes, packed most significant bit first into 6-bit symbols;
-         the last symbol is zero-padded in its low bits
-```
-
-**Copy:** 2 symbols
+**Copy:** 2 symbols, `sym[0]` = 0–39
 
 ```
-sym[0]   [5]   = 0
-         [4:2] = length − 3                 length 3–10
+sym[0]   [5:2] = length − 3                 0–9, so length 3–12
          [1:0] = bits 7–6 of (offset − 1)
 sym[1]   [5:0] = bits 5–0 of (offset − 1)   offset 1–256
 ```
 
+**Literal run:** 1 + ⌈8·count/6⌉ symbols, `sym[0]` = 40–63
+
+```
+sym[0]   = 39 + count                       count 1–24
+sym[1..] the bytes, packed most significant bit first into 6-bit symbols;
+         the last symbol is zero-padded in its low bits
+```
+
 A copy repeats `length` bytes starting `offset` bytes back in the output. An offset
 smaller than the length is legal and repeats the overlap, so `aaaaaaaaaaa` encodes
-as `gYQcA`: a 1-byte literal plus one 10-byte copy at offset 1.
+as `oYQcA`: a 1-byte literal plus one 10-byte copy at offset 1.
 
 Each token sequence has exactly one valid encoding, because the decoder rejects
-nonzero padding bits. Worst-case output, for data that does not
-compress, is 44 characters per 32 bytes, about 1.375× the input and 3% larger
-than plain base64.
+nonzero padding bits. Worst-case output, for data that does not compress, is 33
+characters per 24 bytes, about 1.375× the input and 3% larger than plain base64. A
+full 24-byte literal run packs into exactly 32 symbols, with no padding.
 
 ## Compile-time options
 
@@ -201,15 +200,15 @@ Define these with `-D`. `B64Z_HASH_BITS` and `B64Z_ENC_BUF` change the size of
 `struct b64z_encoder`, so they must have the same value when compiling `b64z.c` and
 any code that includes `b64z.h`. This is enforced at link time: the encoder
 functions are renamed after the settings (for example `b64z_encoder_init` becomes
-`b64z_encoder_init_h8_b266`), so a mismatch fails with an undefined reference
+`b64z_encoder_init_h8_b268`), so a mismatch fails with an undefined reference
 instead of corrupting memory. `make check` includes a test that a mismatched build
 refuses to link.
 
 | Option | Default | Effect |
 |---|---|---|
-| `B64Z_HASH_BITS` | `8` | Match finder. `1`–`16` = hash chains with a 2^N-byte table plus a 256-byte chain ring; the default `8` suits most uses, `6` saves 192 B for nearly the same compression, and `4` compresses about 1 point worse. `0` = brute force over all 256 offsets: the smallest encoder (360 B of state instead of 872) and slightly better compression on binaries, but about 7× slower. See [Memory](#memory) and [Performance](#performance). |
+| `B64Z_HASH_BITS` | `8` | Match finder. `1`–`16` = hash chains with a 2^N-byte table plus a 256-byte chain ring; the default `8` suits most uses, `6` saves 192 B for nearly the same compression, and `4` compresses about 0.7 points worse. `0` = brute force over all 256 offsets: the smallest encoder (360 B of state instead of 872) and about 0.9 points better on binaries, but 8–9× slower. See [Memory](#memory) and [Performance](#performance). |
 | `B64Z_HASH_DEPTH` | `16` | Maximum chain candidates checked per position (hash builds only). |
-| `B64Z_ENC_BUF` | `266` | Encoder buffer, at least 266 (window plus longest copy). Larger means fewer `memmove`s, which makes hash builds noticeably faster. Must be a plain decimal integer, since it becomes part of symbol names. |
+| `B64Z_ENC_BUF` | `268` | Encoder buffer, at least 268 (window plus longest copy). Larger means fewer `memmove`s, which makes hash builds noticeably faster. Must be a plain decimal integer, since it becomes part of symbol names. |
 
 All builds produce streams any decoder can read. Brute force and hash chains do not
 produce byte-identical output, though.
@@ -219,7 +218,7 @@ produce byte-identical output, though.
 The library never uses the heap: `b64z.o` references no allocator, and Valgrind
 reports 0 allocations for both the one-shot and streaming APIs in every build.
 
-Encoder memory by build. `ENC_BUF` is the default 266 unless stated.
+Encoder memory by build. `ENC_BUF` is the default 268 unless stated.
 
 | `B64Z_HASH_BITS` | Encoder state | `b64z_encode` stack | Streaming encoder stack |
 |---|---|---|---|
@@ -262,42 +261,43 @@ in the same run, on the same files.
 
 | Build | Text size | Text time | Binaries size | Binaries time |
 |---|---|---|---|---|
-| `HASH_BITS=0`, brute force | 50.18% | 1.80 s | 58.82% | 3.79 s |
-| `HASH_BITS=4` | 50.89% | 0.36 s | 59.88% | 0.86 s |
-| `HASH_BITS=6` | 50.19% | 0.25 s | 59.31% | 0.64 s |
-| `HASH_BITS=8` (default) | 50.18% | 0.23 s | 59.23% | 0.56 s |
-| `HASH_BITS=10` | 50.18% | 0.27 s | 59.19% | 0.55 s |
-| `HASH_BITS=12` | 50.18% | 0.24 s | 59.19% | 0.56 s |
-| `HASH_BITS=16` | 50.18% | 0.21 s | 59.19% | 0.53 s |
-| `HASH_BITS=8`, `HASH_DEPTH=32` | 50.18% | 0.23 s | 59.10% | 0.58 s |
-| `HASH_BITS=8`, `HASH_DEPTH=64` | 50.18% | 0.23 s | 58.95% | 0.64 s |
-| `HASH_BITS=8`, `ENC_BUF=1024` | 50.18% | 0.16 s | 59.23% | 0.39 s |
-| `main`'s format, default build | 54.35% | 0.21 s | 60.68% | 0.48 s |
-| `main`'s format, brute force | 54.35% | 1.41 s | 60.55% | 2.67 s |
+| `HASH_BITS=0`, brute force | 48.88% | 2.10 s | 57.80% | 4.58 s |
+| `HASH_BITS=4` | 49.58% | 0.33 s | 59.35% | 0.73 s |
+| `HASH_BITS=6` | 48.89% | 0.25 s | 58.77% | 0.61 s |
+| `HASH_BITS=8` (default) | 48.88% | 0.23 s | 58.70% | 0.55 s |
+| `HASH_BITS=10` | 48.88% | 0.21 s | 58.66% | 0.52 s |
+| `HASH_BITS=12` | 48.88% | 0.22 s | 58.66% | 0.54 s |
+| `HASH_BITS=16` | 48.88% | 0.23 s | 58.66% | 0.58 s |
+| `HASH_BITS=8`, `HASH_DEPTH=32` | 48.88% | 0.23 s | 58.44% | 0.56 s |
+| `HASH_BITS=8`, `HASH_DEPTH=64` | 48.88% | 0.23 s | 57.96% | 0.61 s |
+| `HASH_BITS=8`, `ENC_BUF=1024` | 48.88% | 0.15 s | 58.70% | 0.39 s |
+| `main`'s format, default build | 54.35% | 0.20 s | 60.68% | 0.48 s |
+| `main`'s format, brute force | 54.35% | 1.40 s | 60.55% | 2.67 s |
 
-- **Against `main`'s format,** this one is 4.2 points smaller on this text and 1.5
-  on the binaries (1.7 with brute force). On less repetitive text the gain is larger:
-  10–11 points on licence texts alone. The default encoder is 10–15% slower, and
-  brute force 30–40% slower, since it checks twice as many offsets.
+- **Against `main`'s format,** this one is 5.5 points smaller on this text and 2.0
+  on the binaries (2.75 with brute force). On less repetitive text the gain is
+  larger: 10–11 points on licence texts alone. The default encoder is about 15%
+  slower. Brute force is 50–70% slower, since it checks twice as many offsets for
+  longer matches.
 - **From 6 bits up, compression is within 0.1 points of the default.** 4 bits is
-  about 1 point worse on binaries.
-- **Deeper chains close the gap to brute force on binaries** (59.23% at depth 16,
-  58.95% at 64, 58.82% for brute force) at a small cost in speed. Text is
-  unaffected.
+  about 0.7 points worse.
+- **Deeper chains matter on binaries,** where longer copies reward checking more
+  candidates: 58.70% at depth 16, 58.44% at 32, and 57.96% at 64, within 0.2 points
+  of brute force for about 10% more time. Text is unaffected.
 - **Above 8 bits, a bigger table buys nothing:** with a 256-byte window, chains are
   already short. Moving less data does help: `ENC_BUF=1024` compresses about 30%
   faster for 760 B more state.
 - **Recommendation:** keep the default `8`. Use `6` if memory is tight, `0` for the
-  smallest encoder when compression speed doesn't matter, and `ENC_BUF=1024` for
-  speed.
+  smallest encoder when compression speed doesn't matter, `HASH_DEPTH=64` for the
+  best compression on binaries, and `ENC_BUF=1024` for speed.
 
-Decompression takes 0.16–0.19 s for the 20 MB of binaries, about 110–120 MB/s, in
-every build.
+Decompression takes 0.16–0.17 s for the 20 MB of binaries, about 120 MB/s, in every
+build.
 
-Compression is limited mainly by the format's 256-byte window and 10-byte maximum
+Compression is limited mainly by the format's 256-byte window and 12-byte maximum
 copy. The format experiments on the `experiment/literal-codes` branch found a
-512-byte window about 2 points better again on this text, and a 3-symbol long-copy
-token much better still, each at a larger memory cost.
+512-byte window about 1.5 points better again on this text, and a 3-symbol
+long-copy token much better still, each at a larger memory cost.
 
 ## Testing
 
@@ -316,7 +316,7 @@ of that again as a 32-bit build. The tests cover:
   evaluating its argument once, agreeing with the macro and saturating instead of
   wrapping
 - copy offsets at the limit of available history, before and after it reaches 256
-  bytes, including the largest copy code (length 10, offset 256)
+  bytes, including the largest copy code (length 12, offset 256)
 - encoder output batching: only full 64-character callbacks, apart from one partial
   flush per `write` and `finish`
 - write-callback failure in the encoder and decoder
