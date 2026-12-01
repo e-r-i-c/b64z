@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /* b64z -c < in > out   |   b64z -d < in > out
  * Streams in fixed memory: one 4 KB I/O buffer plus the coder state.
  * When decoding, CR and LF are skipped so line-wrapped input works. */

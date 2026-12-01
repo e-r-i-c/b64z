@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic -Wconversion
 TESTFLAGS = $(CFLAGS) -fsanitize=address,undefined -g
 

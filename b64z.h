@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * b64z - a tiny LZ77 compressor (snappy-like) whose output is a string of
  * base64-alphabet characters. Each character carries one 6-bit symbol.
