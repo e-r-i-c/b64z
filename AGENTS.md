@@ -156,9 +156,11 @@ Before pushing:
   `sym[0]` − 39). A full 24-byte run packs into exactly 32 symbols, so the worst
   case stays 1.375 characters per byte. Hash chains keep 1-byte entries by
   reading a distance of 0 mod 256 as 256. Its streams are incompatible with
-  `main`'s. Measured against `main` on the same files: 5.5 points better on the
-  README's text and 2.0 on its binaries, for a decoder of 288 B instead of 160 and
-  a default encoder of 872 B instead of 624, compressing about 15% slower. The
+  `main`'s. Its default match finder is `B64Z_HASH_BITS=6` (`main`'s is 8), which
+  on this format compresses within 0.1 points of 8 for 192 B less state. Measured
+  against `main`'s defaults on the same files: 5.5 points better on the README's
+  text and 1.9 on its binaries, for a decoder of 288 B instead of 160 and a
+  default encoder of 680 B instead of 624, compressing about 25% slower. The
   branch's history also has the intermediate 1–32 / 3–10 coding (4.2 and 1.5
   points better).
 
