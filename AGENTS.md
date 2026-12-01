@@ -149,22 +149,25 @@ Before pushing:
   instead of 624. Its `experiments/` directory holds
   the format simulators (`formatsim.c`, `copysim.c`) and `literal-codes.md`, which
   records every layout tried and why this one won.
-- **`experiment/offset-256`:** the smallest format change, fully implemented, tested
-  and documented, but **not merged**. Literals unchanged (1–32); copies of 3–10
-  bytes up to 256 back, with the copy's first symbol being `0` + 3 length bits + the
-  top 2 offset bits. Hash chains keep 1-byte entries by reading a distance of 0
-  mod 256 as 256. Its streams are incompatible with `main`'s. Measured against
-  `main` on the same files: 4.2 points better on the README's text and 1.5 on its
-  binaries, for a decoder of 288 B instead of 160 and a default encoder of 872 B
-  instead of 624, compressing 10–15% slower.
+- **`experiment/offset-256`:** a modest format change, fully implemented, tested
+  and documented, but **not merged**. Copies of 3–12 bytes up to 256 back, with
+  first symbols 0–39 (`sym[0]` bits 5–2 = length − 3, bits 1–0 = the top 2 offset
+  bits), and literal runs of 1–24 bytes, with first symbols 40–63 (count =
+  `sym[0]` − 39). A full 24-byte run packs into exactly 32 symbols, so the worst
+  case stays 1.375 characters per byte. Hash chains keep 1-byte entries by
+  reading a distance of 0 mod 256 as 256. Its streams are incompatible with
+  `main`'s. Measured against `main` on the same files: 5.5 points better on the
+  README's text and 2.0 on its binaries, for a decoder of 288 B instead of 160 and
+  a default encoder of 872 B instead of 624, compressing about 15% slower. The
+  branch's history also has the intermediate 1–32 / 3–10 coding (4.2 and 1.5
+  points better).
 
 ## Open decisions: the owner's call, don't decide them yourself
 
 1. **Whether to change the format, and to which window.** Evaluated in
    `experiments/literal-codes.md` on the branch:
-   - `experiment/offset-256` (implemented): 4.2 points better on the README's
-     text, for 288 B of decoder state instead of 160. Simulation says giving
-     up some literal lengths (12–24 instead of 32) would add 1–2 points more.
+   - `experiment/offset-256` (implemented): 5.5 points better on the README's
+     text, for 288 B of decoder state instead of 160.
    - `experiment/literal-codes`, reaching 512 back (implemented): about 7 points
      better, for 544 B.
 
