@@ -1,10 +1,6 @@
 #include "b64z.h"
 #include <string.h>
 
-/* Struct indices into buf are uint16_t. */
-typedef char b64z_bad_enc_buf
-    [B64Z_ENC_BUF >= B64Z_WINDOW + B64Z_MAX_COPY && B64Z_ENC_BUF <= 65535 ? 1 : -1];
-
 static const char ALPHABET[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -111,9 +107,6 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
 }
 
 #else
-
-typedef char b64z_bad_hash_config
-    [B64Z_HASH_BITS <= 16 && B64Z_HASH_DEPTH >= 1 ? 1 : -1];
 
 static unsigned hash3(const uint8_t *p)
 {

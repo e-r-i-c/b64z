@@ -101,10 +101,12 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 #define B64Z_ENC_OUT 64
 
 /* Encoder match finder.
- *   0     brute force: checks all 128 offsets. No extra memory; ~8 MB/s.
+ *   0     brute force: checks all 128 offsets. No extra memory; about
+ *         7-8 MB/s through the CLI.
  *   1..16 hash chains: a 2^N-byte table plus a 128-byte chain ring, walking
- *         up to B64Z_HASH_DEPTH candidates. N=8, depth 16 (384 bytes) ran
- *         ~9x faster for at most 0.2 points worse ratio than brute force.
+ *         up to B64Z_HASH_DEPTH candidates. N=8, depth 16 (384 bytes)
+ *         compressed 5-6x faster than brute force through the CLI, for at
+ *         most 0.2 points worse ratio. README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between
  * finders. Like B64Z_ENC_BUF, must match between library and users. */
 #ifndef B64Z_HASH_BITS
@@ -112,6 +114,18 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 #endif
 #ifndef B64Z_HASH_DEPTH
 #define B64Z_HASH_DEPTH 16
+#endif
+
+/* Checked here, before the structs use them, so a bad value gets a readable
+ * message in any C version rather than an odd array-size error. */
+#if B64Z_ENC_BUF < B64Z_WINDOW + B64Z_MAX_COPY || B64Z_ENC_BUF > 65535
+#error "B64Z_ENC_BUF must be between 146 (window + longest copy) and 65535"
+#endif
+#if B64Z_HASH_BITS < 0 || B64Z_HASH_BITS > 16
+#error "B64Z_HASH_BITS must be between 0 (brute force) and 16"
+#endif
+#if B64Z_HASH_DEPTH < 1
+#error "B64Z_HASH_DEPTH must be at least 1"
 #endif
 
 /* B64Z_HASH_BITS and B64Z_ENC_BUF change the size of struct b64z_encoder.

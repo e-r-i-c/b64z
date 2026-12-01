@@ -13,8 +13,8 @@ small memory use and simple code rather than speed or compression ratio.
 ## Building
 
 ```bash
-make            # builds the b64z CLI and both test programs
-make check      # runs the tests (brute-force and hash-chain builds) under ASan/UBSan
+make            # builds the b64z CLI
+make check      # builds and runs the tests (brute-force and hash-chain builds) under ASan/UBSan
 ```
 
 To use the library, add `b64z.c` and `b64z.h` to your project. No other files are needed.

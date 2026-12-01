@@ -1,7 +1,7 @@
 CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic -Wconversion
 TESTFLAGS = $(CFLAGS) -fsanitize=address,undefined -g
 
-all: b64z test test-hash
+all: b64z
 b64z: b64z_cli.c b64z.c b64z.h
 	$(CC) $(CFLAGS) $(DEFS) -o $@ b64z_cli.c b64z.c
 test: test.c b64z.c b64z.h
