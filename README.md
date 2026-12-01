@@ -18,6 +18,15 @@ make            # builds the b64z CLI
 make check      # builds and runs the tests (brute-force and hash-chain builds) under ASan/UBSan
 ```
 
+The Makefile always applies the flags the code needs (`-std=c99` and the warnings).
+`CPPFLAGS`, `CFLAGS` and `LDFLAGS` from the command line or environment are added
+to them, so `CFLAGS=-O3 make` still builds as C99 with warnings. If your toolchain
+lacks the sanitizer runtimes, run the tests without them:
+
+```bash
+make check SAN=
+```
+
 To use the library, add `b64z.c` and `b64z.h` to your project. No other files are needed.
 
 ## Command line
@@ -27,8 +36,9 @@ To use the library, add `b64z.c` and `b64z.h` to your project. No other files ar
 ./b64z -d < output.b64z > input
 ```
 
-The CLI streams in fixed memory, so input size does not matter. When decoding it
-skips CR and LF, so line-wrapped input such as `fold -w 76` output decodes fine.
+The CLI streams in fixed memory, so input size does not matter. Encoded output ends
+with a newline, like any text file. When decoding it skips CR and LF, so that newline
+and line-wrapped input such as `fold -w 76` output both decode fine.
 
 It reports the three kinds of failure separately and exits with status 1:
 
@@ -52,14 +62,27 @@ size_t enc_len, dec_len;
 
 b64z_encode(data, sizeof data, enc, sizeof enc, &enc_len);   /* enc is not NUL-terminated */
 
-b64z_decoded_len(enc, enc_len, &dec_len);                    /* validate and measure */
-b64z_decode(enc, enc_len, out, dec_len, &dec_len);
+/* Decode straight into a buffer of the size you expect. If it is too small,
+   B64Z_E_SPACE comes back with dec_len set to the size needed. */
+int rc = b64z_decode(enc, enc_len, out, out_cap, &dec_len);
+if (rc == B64Z_E_SPACE) {
+    out = realloc(out, dec_len);    /* or report the error */
+    rc  = b64z_decode(enc, enc_len, out, dec_len, &dec_len);
+}
 ```
 
+`b64z_decoded_len(enc, enc_len, &len)` validates a stream and reports its decoded
+length without a buffer, but it is a full decode that discards its output. Calling
+it before `b64z_decode` doubles the work: 0.32 s instead of 0.17 s for the 20 MB of
+binaries in [Performance](#performance). Use it only when you need to validate
+without keeping the output.
+
 `B64Z_MAX_ENCODED_LEN(n)` is a constant expression, so it can size a static
-array, but it evaluates `n` more than once. Never pass it anything with side
-effects. Anywhere else, use `b64z_max_encoded_len(n)`, a `static inline` function
-that evaluates `n` once.
+array, but it evaluates `n` more than once and wraps for `n` above about
+`SIZE_MAX / 1.375`. Never pass it anything with side effects. Anywhere else, use
+`b64z_max_encoded_len(n)`, a `static inline` function that evaluates `n` once and
+returns `SIZE_MAX` instead of wrapping. That matters on 32-bit targets, where the
+macro wraps for inputs over about 3.1 GB.
 
 If the destination is too small, the call returns `B64Z_E_SPACE` and still reports
 the length it needed. That means `b64z_encode(src, n, NULL, 0, &len)` measures
@@ -103,6 +126,10 @@ Rules:
   before the error was detected. For `B64Z_E_PAD` that includes the last byte of the
   bad literal run, whose bits are all valid; only the unused padding bits are not.
 - After `B64Z_E_WRITE`, the failed callback is never called again.
+- The `data` pointer a callback receives points into the coder's own buffer and is
+  valid only until the callback returns. A callback must not call any b64z function
+  on the coder that invoked it. Passing the data to a *different* coder, such as a
+  decoder's output into an encoder, is fine.
 - To reuse a struct, call its `init` function again.
 
 ### Errors

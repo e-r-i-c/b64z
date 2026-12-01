@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /* b64z -c < in > out   |   b64z -d < in > out
  * Streams in fixed memory: one 4 KB I/O buffer plus the coder state.
- * When decoding, CR and LF are skipped so line-wrapped input works. */
+ * Encoded output ends with a newline, like any Unix text file. When
+ * decoding, CR and LF are skipped, so that newline and line-wrapped input
+ * both work. */
 #include "b64z.h"
 #include <errno.h>
 #include <stdio.h>
@@ -43,6 +45,8 @@ int main(int argc, char **argv)
             return fail_io("read");
         if (!rc)
             rc = b64z_encoder_finish(&e);
+        if (!rc && putchar('\n') == EOF)
+            rc = B64Z_E_WRITE;
     } else {
         struct b64z_decoder d;
         b64z_decoder_init(&d, put_bytes, stdout);

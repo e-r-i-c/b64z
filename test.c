@@ -172,6 +172,15 @@ int main(void)
         for (k = 0; k < 1000; k++) CHECK(b64z_max_encoded_len(k) == B64Z_MAX_ENCODED_LEN(k));
     }
 
+    /* The size function saturates instead of wrapping. */
+    {
+        size_t edge = (SIZE_MAX - 44) / 44 * 32 + 31;   /* largest n not saturated */
+        CHECK(b64z_max_encoded_len(edge) == B64Z_MAX_ENCODED_LEN(edge));
+        CHECK(b64z_max_encoded_len(edge) > edge);
+        CHECK(b64z_max_encoded_len(edge + 1) == SIZE_MAX);
+        CHECK(b64z_max_encoded_len(SIZE_MAX) == SIZE_MAX);
+    }
+
     /* Every error code has its own message. */
     {
         const int codes[] = { B64Z_OK, B64Z_E_SPACE, B64Z_E_CHAR, B64Z_E_TRUNC,

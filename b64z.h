@@ -50,13 +50,17 @@ enum {
  * Not NUL-terminated.
  *
  * The macro is a constant expression, for sizing static arrays, but it
- * EVALUATES n MORE THAN ONCE: never pass it anything with side effects.
- * Anywhere else, use the function, which evaluates n once. */
+ * EVALUATES n MORE THAN ONCE, so never pass it anything with side effects,
+ * and it wraps for n above about SIZE_MAX / 1.375. Anywhere else, use the
+ * function: it evaluates n once and returns SIZE_MAX instead of wrapping. */
 #define B64Z_MAX_ENCODED_LEN(n) \
     ((n) / 32 * 44 + ((n) % 32 ? 1 + (4 * ((n) % 32) + 2) / 3 : 0))
 
 static inline size_t b64z_max_encoded_len(size_t n)
 {
+    /* The partial-run term adds at most 43, so this bound leaves room. */
+    if (n / 32 > (SIZE_MAX - 44) / 44)
+        return SIZE_MAX;
     return B64Z_MAX_ENCODED_LEN(n);
 }
 
@@ -78,7 +82,11 @@ int b64z_encode(const uint8_t *src, size_t n,
 int b64z_decode(const char *src, size_t n,
                 uint8_t *dst, size_t cap, size_t *out_len);
 
-/* Validate a stream and report its decoded length without writing anything. */
+/* Validate a stream and report its decoded length without writing anything.
+ * This is a full decode that discards its output, so it costs as much as
+ * b64z_decode. Don't call it just to size a buffer for b64z_decode: decode
+ * into the buffer you expect to need instead, since on B64Z_E_SPACE
+ * b64z_decode reports the size it needed. */
 int b64z_decoded_len(const char *src, size_t n, size_t *out_len);
 
 /* ----------------------------------------------------------- streaming API */
@@ -87,7 +95,12 @@ int b64z_decoded_len(const char *src, size_t n, size_t *out_len);
  * with B64Z_E_WRITE. Each is called when its buffer fills and at the end of
  * every _write/_finish call that produced output, so it receives:
  *   encoder: encoded chars, up to B64Z_ENC_OUT (64) per call.
- *   decoder: decoded bytes, up to B64Z_WINDOW (128) per call. */
+ *   decoder: decoded bytes, up to B64Z_WINDOW (128) per call.
+ *
+ * data points into the coder's own buffer and is valid only until the
+ * callback returns. A callback must not call any b64z function on the coder
+ * that invoked it, which is mid-update. Passing the data to a different
+ * coder, such as a decoder's output into an encoder, is fine. */
 typedef int (*b64z_enc_write_fn)(void *ctx, const char *data, size_t len);
 typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 

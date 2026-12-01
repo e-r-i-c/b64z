@@ -1,30 +1,44 @@
 # SPDX-License-Identifier: MIT
-CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic -Wconversion
-TESTFLAGS = $(CFLAGS) -fsanitize=address,undefined -g
+
+# Flags the code needs. User CPPFLAGS, CFLAGS and LDFLAGS are added to these,
+# never substituted for them, so a CFLAGS from the environment cannot drop
+# the language standard or the warnings.
+B64Z_CFLAGS = -std=c99 -Wall -Wextra -Wpedantic -Wconversion
+CFLAGS     ?= -O2
+ALL_CFLAGS  = $(B64Z_CFLAGS) $(CPPFLAGS) $(CFLAGS)
+
+# Sanitizers for make check. Set SAN= for a toolchain without their runtime.
+SAN        ?= -fsanitize=address,undefined
+TEST_CFLAGS = $(ALL_CFLAGS) $(SAN) -g
 
 all: b64z
 b64z: b64z_cli.c b64z.c b64z.h
-	$(CC) $(CFLAGS) $(DEFS) -o $@ b64z_cli.c b64z.c
+	$(CC) $(ALL_CFLAGS) $(LDFLAGS) -o $@ b64z_cli.c b64z.c
 test: test.c b64z.c b64z.h
-	$(CC) $(TESTFLAGS) -o $@ test.c b64z.c
+	$(CC) $(TEST_CFLAGS) $(LDFLAGS) -o $@ test.c b64z.c
 test-brute: test.c b64z.c b64z.h
-	$(CC) $(TESTFLAGS) -DB64Z_HASH_BITS=0 -o $@ test.c b64z.c
+	$(CC) $(TEST_CFLAGS) -DB64Z_HASH_BITS=0 $(LDFLAGS) -o $@ test.c b64z.c
 check: test test-brute abi-check cli-check
 	./test && ./test-brute
 
 # A caller built with different B64Z_HASH_BITS than the library must not link.
+# Both settings are explicit so user CPPFLAGS cannot make them match.
 abi-check:
-	@$(CC) $(CFLAGS) -DB64Z_HASH_BITS=0 -c -o abi-lib.o b64z.c
-	@if $(CC) $(CFLAGS) -o abi-bad b64z_cli.c abi-lib.o 2>/dev/null; then \
+	@$(CC) $(B64Z_CFLAGS) $(CFLAGS) -DB64Z_HASH_BITS=0 -c -o abi-lib.o b64z.c
+	@if $(CC) $(B64Z_CFLAGS) $(CFLAGS) -DB64Z_HASH_BITS=8 $(LDFLAGS) \
+		-o abi-bad b64z_cli.c abi-lib.o 2>/dev/null; then \
 		echo "abi-check: FAIL, mismatched build linked"; rm -f abi-lib.o abi-bad; exit 1; \
 	fi; rm -f abi-lib.o; echo "abi-check: mismatched build refused to link"
 
-# The CLI must tell read errors, write errors and bad input apart.
+# The CLI must end its output with a newline, round-trip through a pipe, and
+# tell read errors, write errors and bad input apart.
 cli-check: b64z
-	@printf 'gQR' | ./b64z -d 2>&1 >/dev/null | grep -q 'padding' && \
+	@printf 'hello' | ./b64z -c | wc -l | grep -q '^ *1$$' && \
+	 printf 'hello' | ./b64z -c | ./b64z -d | grep -qx 'hello' && \
+	 printf 'gQR' | ./b64z -d 2>&1 >/dev/null | grep -q 'padding' && \
 	 ./b64z -c < / 2>&1 >/dev/null | grep -q 'read error' && \
 	 ./b64z -c < b64z.c 2>&1 >/dev/full | grep -q 'write error' && \
-	 echo "cli-check: read, write and format errors reported correctly" || \
+	 echo "cli-check: newline, round trip and error reporting ok" || \
 	 { echo "cli-check: FAIL"; exit 1; }
 
 clean:
