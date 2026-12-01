@@ -103,10 +103,11 @@ Before pushing:
   ```
 
   **These files drift.** Installing packages adds files to `/usr/share/doc` and
-  `/usr/include`, which changes `text10m`. After this session's installs, `main`'s
-  format measures 54.35% on it instead of the README's 50.43%. Only compare figures
+  `/usr/include`, which changes `text10m`. One session's installs moved the
+  previous format's text figure from 50.43% to 54.35%. Only compare figures
   measured on the same copy of the files: regenerate them and re-measure every row
-  you compare.
+  you compare. The README's figures, including its previous-format row, were all
+  measured together.
 - **Size** is reported as a percentage of plain base64 of the same input, excluding
   the CLI's trailing newline.
 - **Time** is the best of three runs with `/usr/bin/time` (from the `time` package).
@@ -135,49 +136,42 @@ Before pushing:
 - This environment's stop hook asks for uncommitted changes to be committed and
   pushed at the end of a turn.
 
-## Branches
+## Format history and branches
 
-- **`main`:** the released format. Literal runs of 1–32 bytes, copies of 3–18 bytes
-  up to 128 back, default hash-chain finder (`B64Z_HASH_BITS=8`, depth 16).
-- **`experiment/literal-codes`:** an alternative format, fully implemented, tested
-  and documented, but **not merged**. Literal runs of 1–16 bytes and copies of 3–8
-  bytes up to 512 back, with first symbols 0–47 starting copies and 48–63 starting
-  literals. Its streams are incompatible with `main`'s. Measured on the same files
-  as `main`, it compresses about 7 points better on the README's text and 3.6 on its
-  binaries, and up to 16 points better on less repetitive text. The cost is about
-  3.5 times the memory: decoder 544 B instead of 160, default encoder 2,152 B
-  instead of 624. Its `experiments/` directory holds
-  the format simulators (`formatsim.c`, `copysim.c`) and `literal-codes.md`, which
-  records every layout tried and why this one won.
-- **`experiment/offset-256`:** a modest format change, fully implemented, tested
-  and documented, but **not merged**. Copies of 3–12 bytes up to 256 back, with
-  first symbols 0–39 (`sym[0]` bits 5–2 = length − 3, bits 1–0 = the top 2 offset
-  bits), and literal runs of 1–24 bytes, with first symbols 40–63 (count =
-  `sym[0]` − 39). A full 24-byte run packs into exactly 32 symbols, so the worst
-  case stays 1.375 characters per byte. Hash chains keep 1-byte entries by
-  reading a distance of 0 mod 256 as 256. Its streams are incompatible with
-  `main`'s. Its default match finder is `B64Z_HASH_BITS=6` (`main`'s is 8), which
-  on this format compresses within 0.1 points of 8 for 192 B less state. Measured
-  against `main`'s defaults on the same files: 5.5 points better on the README's
-  text and 1.9 on its binaries, for a decoder of 288 B instead of 160 and a
-  default encoder of 680 B instead of 624, compressing about 25% slower. The
-  branch's history also has the intermediate 1–32 / 3–10 coding (4.2 and 1.5
-  points better).
+- **`main`:** literal runs of 1–24 bytes and copies of 3–12 bytes up to 256 back.
+  First symbols 0–39 start copies (`sym[0]` bits 5–2 = length − 3, bits 1–0 = the
+  top 2 offset bits), and 40–63 start literals (count = `sym[0]` − 39). A full
+  24-byte run packs into exactly 32 symbols, so the worst case is 1.375 characters
+  per byte. The default match finder is 6-bit hash chains (`B64Z_HASH_BITS=6`,
+  depth 16), whose entries stay 1 byte by reading a distance of 0 mod 256 as 256.
+  Decoder 288 B, default encoder 680 B.
+- **The previous format,** in `main`'s history before the merge of
+  `experiment/offset-256`: literal runs of 1–32 bytes and copies of 3–18 bytes up to
+  128 back, with 8-bit hash chains by default. Measured on the same files, the
+  current format is 5.5 points smaller on the README's text and 1.9 on its binaries,
+  for 128 B more decoder and 56 B more default encoder state, and compresses about
+  25% slower. Its streams are not compatible with the current format's.
+- **`experiment/offset-256`:** the branch the current format was developed on.
+  Delete it once merged.
+- **`experiment/literal-codes`:** an alternative format, fully implemented and
+  tested, **not merged**: literal runs of 1–16 bytes and copies of 3–8 bytes up to
+  512 back. It is based on the previous format's code, not the current one. It
+  compresses about 1.4 points better than the current format on the README's text
+  and 1.3–1.7 on its binaries, for twice the decoder memory (544 B) and over 3 times
+  the encoder memory (2,152 B, with 8-bit hash chains). Its `experiments/` directory
+  holds the format simulators (`formatsim.c`, `copysim.c`) and `literal-codes.md`,
+  which records every layout tried, including the one now in `main`.
 
 ## Open decisions: the owner's call, don't decide them yourself
 
-1. **Whether to change the format, and to which window.** Evaluated in
-   `experiments/literal-codes.md` on the branch:
-   - `experiment/offset-256` (implemented): 5.5 points better on the README's
-     text, for 288 B of decoder state instead of 160.
-   - `experiment/literal-codes`, reaching 512 back (implemented): about 7 points
-     better, for 544 B.
-
-   Memory is the top priority, so this is a trade-off for the owner.
-2. **A version marker.** Streams have no header, magic number or version. Any format
-   change makes old and new streams indistinguishable. A one-symbol stream header
-   was proposed, which could also carry a "short copies only" profile flag so that
-   small decoders can reject streams they can't handle. Nothing is implemented.
+1. **A version marker.** Streams have no header, magic number or version, and the
+   format has already changed once: streams from before the 256-back format can't be
+   told apart from current ones. A one-symbol stream header was proposed, which
+   could also carry a "short copies only" profile flag so that small decoders can
+   reject streams they can't handle. Nothing is implemented.
+2. **A wider window.** The 512-back layout on `experiment/literal-codes` is still
+   available, for about 1.4 points more on text, at twice the decoder memory and
+   over 3 times the encoder memory.
 3. **Long copies.** A 3-symbol long-copy token reaching 4 KB back was simulated:
    about half the size on text and 14 points less on binaries, but about 4.2 KB of
    decoder state and 13 KB of encoder state (estimates, never implemented). The
@@ -188,7 +182,8 @@ Before pushing:
 ## Review history
 
 The code has had two adversarial reviews, written in the style of Linus Torvalds at
-the owner's request. All their bugs and nits are fixed on `main`:
+the owner's request, on the previous format's code. All their bugs and nits are
+fixed, and the fixes carried over to the current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
   corrupting memory; a test that couldn't fail; one callback per token; field
@@ -198,4 +193,4 @@ the owner's request. All their bugs and nits are fixed on `main`:
   no trailing newline from the CLI; undocumented callback re-entry; the size helper
   wrapping.
 
-Its one remaining design question is open decision 2 above.
+Its one remaining design question is open decision 1 above.
