@@ -142,7 +142,7 @@ Before pushing:
   through the 32-bit CLI (`-c | -d`) and compares input and output checksums. The
   data alternates 1–8 random bytes (values 0–15) with copies of 3–75 bytes from
   1–256 back, so copies and long copies occur everywhere, including across the
-  4 GiB mark. Last run on commit `b7ac992` (the current format): identical, 72 s.
+  4 GiB mark. Last run on commit `94c0c26`: identical, 70 s.
   Re-run it after any change to the format or the decoder's counters.
 
 ## Environment quirks seen in this container
@@ -236,9 +236,9 @@ Before pushing:
 
 ## Review history
 
-The code has had three adversarial reviews, written in the style of Linus Torvalds
+The code has had four adversarial reviews, written in the style of Linus Torvalds
 at the owner's request. The first two were on the 1–32 / 3–18 format's code, the
-third on the 1–24 / 3–12 format's. All their bugs and nits are fixed, and the
+third on the 1–24 / 3–12 format's, the fourth on the current one. All their bugs and nits are fixed, and the
 fixes carried over to the current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
@@ -251,5 +251,10 @@ fixes carried over to the current format:
 - **Third review:** comments with stale constants; the format comment's layout;
   no tests of the extreme `HASH_BITS`/`ENC_BUF` settings (now `config-check`); the
   size-bound test stopping short of the window.
+- **Fourth review:** found no code bugs. Fixed: a README claim (the 4.5 GiB run)
+  last verified three formats earlier; AGENTS.md calling old formats "current";
+  format constants that nothing checked (now compile-time checks in `b64z.c`);
+  comment layout in the decoder; speed claims from a skewed batch; untested
+  single-byte header 42; a long copy's bad offset reported one symbol late.
 
 Its one remaining design question is open decision 1 above.

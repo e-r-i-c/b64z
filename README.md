@@ -8,7 +8,7 @@ and simple code rather than speed or compression ratio.
 - Streaming encoder (744 bytes of state) and decoder (288 bytes), or one-shot calls.
   Streams can be any length, including over 4 GiB on 32-bit targets.
 - Output can go anywhere base64 can: JSON, logs, email, URLs (after escaping `+` and `/`).
-- About 3.3 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
+- About 3.4 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
   `b64z.h` to your project.
 
 ## Building
