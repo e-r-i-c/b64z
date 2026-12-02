@@ -33,15 +33,16 @@ static size_t ref_encode(const uint8_t *s, size_t n, char *o)
 {
     size_t i = 0, lit = 0, len = 0;
     while (i < n) {
-        size_t ml = n - i < 12 ? n - i : 12, mo = i < 256 ? i : 256, best = 0, boff = 0;
+        size_t ml = n - i < 75 ? n - i : 75, mo = i < 256 ? i : 256, best = 0, boff = 0;
         for (size_t off = 1; off <= mo && best < ml; off++) {
             size_t k = 0; while (k < ml && s[i + k] == s[i - off + k]) k++;
             if (k > best) { best = k; boff = off; }
         }
         if (best >= 3) {
             len += ref_lits(o + len, s + lit, i - lit);
-            o[len++] = AB[(best - 3) << 2 | (boff - 1) >> 6];
+            o[len++] = AB[(best < 12 ? best - 3 : 9) << 2 | (boff - 1) >> 6];
             o[len++] = AB[(boff - 1) & 63];
+            if (best >= 12) o[len++] = AB[best - 12];
             i += best; lit = i;
         } else i++;
     }
@@ -128,7 +129,36 @@ int main(void)
     memset(src, 'a', 20);
     b64z_encode(src, 20, out, sizeof out, &len);
     out[len] = 0;
-    CHECK(strcmp(out, "oYQkAQA") == 0);    /* lit, copy 12 @1, copy 7 @1 */
+    CHECK(strcmp(out, "oYQkAH") == 0);     /* lit, copy 19 @1 (long: 12 + 7) */
+    memset(src, 'a', 80);
+    b64z_encode(src, 80, out, sizeof out, &len);
+    out[len] = 0;
+    CHECK(strcmp(out, "oYQkA/EA") == 0);   /* lit, copy 75 @1, copy 4 @1 */
+    memset(src, 'a', 13);
+    b64z_encode(src, 13, out, sizeof out, &len);
+    out[len] = 0;
+    CHECK(strcmp(out, "oYQkAA") == 0);     /* lit, copy 12 @1 (long: 12 + 0) */
+    memset(src, 0, 64);
+    b64z_encode(src, 64, out, sizeof out, &len);
+    out[len] = 0;
+    CHECK(strcmp(out, "oAAkAz") == 0);     /* lit 0, copy 63 @1 (README) */
+
+    /* A sample with long zero runs: 89 chars before long copies, 69 now
+     * with brute force (hash finders may find less). */
+    {
+        static const uint8_t z[224] = {
+            [0x40] = 0x60, [0x44] = 0xe0, [0x48] = 0x02, [0x49] = 0x40,
+            [0x4c] = 0x0a, [0x4d] = 0x40, [0x55] = 0x38, [0x56] = 0x30,
+            [0x57] = 0xb9, [0x59] = 0x1f, [0x5a] = 0xdf, [0x5b] = 0xc6,
+            [0xb0] = 0x60, [0xb4] = 0x60, [0xb8] = 0x1a, [0xb9] = 0xc0,
+            [0xbc] = 0x02, [0xbd] = 0x40, [0xc5] = 0x3d, [0xc6] = 0x30,
+            [0xc7] = 0x3f, [0xc9] = 0x1f, [0xca] = 0xd7, [0xcb] = 0x46,
+        };
+        memcpy(src, z, sizeof z);
+        roundtrip(sizeof z);
+        b64z_encode(src, sizeof z, enc, sizeof enc, &len);
+        if (!B64Z_HASH_BITS) CHECK(len == 69);
+    }
 
     /* Error cases, one-shot and split across streaming calls. */
     CHECK(b64z_decoded_len("AA", 2, &len) == B64Z_E_OFFSET);
@@ -136,6 +166,10 @@ int main(void)
     CHECK(b64z_decoded_len("oQR", 3, &len) == B64Z_E_PAD);
     CHECK(b64z_decoded_len("oQ=", 3, &len) == B64Z_E_CHAR);
     CHECK(b64z_decoded_len("oQQA", 4, &len) == B64Z_E_TRUNC);
+    CHECK(b64z_decoded_len("oQQkA", 5, &len) == B64Z_E_TRUNC);  /* no sym[2] */
+    CHECK(b64z_decoded_len("oQQkAA", 6, &len) == B64Z_OK && len == 13);
+    CHECK(b64z_decoded_len("oQQkB", 5, &len) == B64Z_E_TRUNC);  /* bad offset, */
+    CHECK(b64z_decoded_len("oQQkBA", 6, &len) == B64Z_E_OFFSET); /* found at sym[2] */
     {
         struct b64z_decoder d; struct sink s = { dec, 0, 0, 0, 0 };
         b64z_decoder_init(&d, sink_bytes, &s);
@@ -148,8 +182,8 @@ int main(void)
     /* Copy offsets are checked against available history, which saturates
      * at 256: "hello" + copy(len 3, off 5) is fine, off 6 is not; after 200
      * bytes, off 128 and off 200 are fine and off 201 is not; after 600
-     * bytes, off 256 is fine, including the largest copy code (sym[0] 39:
-     * length 12, offset 256). */
+     * bytes, off 256 is fine, including the largest copy code (sym[0] 39,
+     * a long copy) with the shortest and longest lengths, 12 and 75. */
     {
         char   s[1200];
         size_t sl;
@@ -173,9 +207,12 @@ int main(void)
         memcpy(s + sl, "D/", 2);                      /* len 3, off 256 */
         CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 603 &&
               memcmp(dec + 600, src + 344, 3) == 0);
-        memcpy(s + sl, "n/", 2);                      /* len 12, off 256 */
-        CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 612 &&
+        memcpy(s + sl, "n/A", 3);                     /* len 12, off 256 */
+        CHECK(b64z_decode(s, sl + 3, dec, sizeof dec, &len) == B64Z_OK && len == 612 &&
               memcmp(dec + 600, src + 344, 12) == 0);
+        memcpy(s + sl, "n//", 3);                     /* len 75, off 256 */
+        CHECK(b64z_decode(s, sl + 3, dec, sizeof dec, &len) == B64Z_OK && len == 675 &&
+              memcmp(dec + 600, src + 344, 75) == 0);
     }
 
     /* Encoder batches output: every callback gets a full 64 chars, except

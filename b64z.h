@@ -6,10 +6,12 @@
  * Stream = sequence of tokens, no header, no terminator. sym[0] of each
  * token says which kind it is:
  *
- *   Copy (2 symbols), sym[0] = 0..39:
- *     sym[0]   [5:2] = length - 3         (0..9: length 3..12)
+ *   Copy (2 or 3 symbols), sym[0] = 0..39:
+ *     sym[0]   [5:2] = length code L      (0..9)
  *              [1:0] = (offset - 1) bits 7..6
  *     sym[1]   [5:0] = (offset - 1) bits 5..0   (offset 1..256)
+ *     L = 0..8: length = L + 3            (3..11), 2 symbols
+ *     L = 9:    length = 12 + sym[2]      (12..75), 3 symbols
  *     Copies `length` bytes starting `offset` bytes back in the output.
  *     offset < length is legal (overlapping copy, i.e. run-length).
  *
@@ -51,7 +53,8 @@ enum {
 
 #define B64Z_MAX_LITERAL 24
 #define B64Z_MIN_COPY     3
-#define B64Z_MAX_COPY    12
+#define B64Z_LONG_COPY   12   /* copies this long or longer take sym[2] */
+#define B64Z_MAX_COPY    75
 #define B64Z_WINDOW     256
 #define B64Z_COPY_CODES  40   /* sym[0] values below this start a copy */
 
@@ -114,26 +117,27 @@ int b64z_decoded_len(const char *src, size_t n, size_t *out_len);
 typedef int (*b64z_enc_write_fn)(void *ctx, const char *data, size_t len);
 typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 
-/* Encoder lookahead buffer. Must be >= B64Z_WINDOW + B64Z_MAX_COPY (268).
+/* Encoder lookahead buffer. Must be >= B64Z_WINDOW + B64Z_MAX_COPY (331).
  * Larger values trade memory for fewer memmoves; output is identical.
  * Must be a plain decimal integer (it becomes part of symbol names). */
 #ifndef B64Z_ENC_BUF
-#define B64Z_ENC_BUF 268
+#define B64Z_ENC_BUF 331
 #endif
 
 /* Encoder output staging buffer, in chars. Fixed. */
 #define B64Z_ENC_OUT 64
 
 /* Encoder match finder. Default 6.
- *   0     brute force: checks all 256 offsets. The smallest encoder (360
- *         bytes of state instead of 680), but only about 4.5 MB/s through
+ *   0     brute force: checks all 256 offsets. The smallest encoder (424
+ *         bytes of state instead of 744), but only about 8 MB/s through
  *         the CLI.
  *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring,
  *         checking at most 16 candidates per position (fixed; b64z.c
  *         explains why). The default, N=6 (320 extra bytes), compressed
- *         7-8x faster than brute force through the CLI, for at most 1 point
- *         worse ratio. 8 is about 10% faster for 192 more bytes; 4
- *         compresses about 0.7 points worse; above 8 gains nothing.
+ *         about 5x faster than brute force through the CLI, for 0.3 points
+ *         worse ratio on binaries and 1.1 on zero-heavy static libraries.
+ *         8 is about 15% faster for 192 more bytes; 4 compresses about 0.6
+ *         points worse; above 8 gains under 0.1 point.
  *         README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between
  * finders. Like B64Z_ENC_BUF, must match between library and users. */
@@ -144,7 +148,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 /* Checked here, before the structs use them, so a bad value gets a readable
  * message in any C version rather than an odd array-size error. */
 #if B64Z_ENC_BUF < B64Z_WINDOW + B64Z_MAX_COPY || B64Z_ENC_BUF > 65535
-#error "B64Z_ENC_BUF must be between 268 (window + longest copy) and 65535"
+#error "B64Z_ENC_BUF must be between 331 (window + longest copy) and 65535"
 #endif
 #if B64Z_HASH_BITS < 0 || B64Z_HASH_BITS > 16
 #error "B64Z_HASH_BITS must be between 0 (brute force) and 16"
@@ -152,7 +156,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 
 /* B64Z_HASH_BITS and B64Z_ENC_BUF change the size of struct b64z_encoder.
  * The encoder functions are therefore renamed after them, e.g.
- * b64z_encoder_init becomes b64z_encoder_init_h6_b268, so code compiled
+ * b64z_encoder_init becomes b64z_encoder_init_h6_b331, so code compiled
  * with different settings than the library fails to link instead of
  * corrupting memory. */
 #define B64Z_ABI_(name, h, b) name##_h##h##_b##b
@@ -187,7 +191,7 @@ struct b64z_encoder {
 struct b64z_decoder {
     b64z_dec_write_fn write;
     void         *ctx;
-    uint16_t      acc;     /* literal bit accumulator, at most 10 bits */
+    uint16_t      acc;     /* literal bits, or a long copy's sym[1]    */
     uint8_t       bits;    /* bits held in acc                         */
     uint8_t       need;    /* symbols left in current token; 0 = header */
     uint8_t       hdr;     /* header symbol of current token           */

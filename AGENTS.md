@@ -122,8 +122,11 @@ Before pushing:
   you compare. The README's figures were all measured together.
 - **Size** is reported as a percentage of plain base64 of the same input, excluding
   the CLI's trailing newline.
-- **Time** is the best of three runs with `/usr/bin/time` (from the `time` package).
-  Treat differences under about 5% as noise.
+- **Time** is the best of seven runs with `/usr/bin/time` (from the `time` package),
+  interleaving the builds being compared. Runs here vary by about 15%, so treat
+  smaller differences as noise.
+- **Static libraries** (zero-heavy, for run-length behaviour):
+  `cat /usr/lib/x86_64-linux-gnu/*.a | head -c 10000000 > obj10m`.
 - **Heap:** `valgrind` for the allocation count. Without the CLI's glibc stdio, the
   library makes no allocations.
 - **Stack:** GCC's `-fcallgraph-info=su` for the static worst case, confirmed by
@@ -150,14 +153,27 @@ Before pushing:
 
 ## Format history
 
-- **`main`:** literal runs of 1–24 bytes and copies of 3–12 bytes up to 256 back.
-  First symbols 0–39 start copies (`sym[0]` bits 5–2 = length − 3, bits 1–0 = the
-  top 2 offset bits), and 40–63 start literals (count = `sym[0]` − 39). A full
-  24-byte run packs into exactly 32 symbols, so the worst case is 1.375 characters
-  per byte. The default match finder is 6-bit hash chains (`B64Z_HASH_BITS=6`),
-  whose entries stay 1 byte by reading a distance of 0 mod 256 as 256.
-  Decoder 288 B, default encoder 680 B.
-- **The previous format,** in `main`'s history up to commit `d62f394`: literal runs
+- **`main`:** literal runs of 1–24 bytes and copies of 3–75 bytes up to 256 back.
+  First symbols 0–39 start copies (`sym[0]` bits 5–2 = length code L, bits 1–0 =
+  the top 2 offset bits): L 0–8 is length 3–11 in 2 symbols, and L 9 is a long
+  copy whose `sym[2]` gives length 12–75. 40–63 start literals (count = `sym[0]` −
+  39). A full 24-byte run packs into exactly 32 symbols, so the worst case is 1.375
+  characters per byte. The default match finder is 6-bit hash chains
+  (`B64Z_HASH_BITS=6`), whose entries stay 1 byte by reading a distance of 0 mod
+  256 as 256. Decoder 288 B, default encoder 744 B.
+- **Before long copies,** up to commit `4d875cc`: the same, but copies stopped at
+  12 bytes (L 9 was length 12, 2 symbols). The owner asked for better coding of
+  long runs of repeated bytes, and chose this layout (option A) from several
+  simulated ones. Measured on the same files, long copies are 3.8 points smaller
+  on the README's text, 2.0 on its binaries and 1.2 on 10 MB of static libraries,
+  for 64 B more encoder state (lookahead 268 → 331) and no decoder change. Speed
+  is unchanged within noise. The rejected layouts, all with brute-force parsing:
+  a run token stealing literal count 24 (gains on runs only, worse worst case); a
+  token continuing the previous copy (worse everywhere); giving long copies two
+  or three length codes (worse); and chaining extra length symbols for unbounded
+  runs (same on real data, only wins on runs of thousands of bytes, and the
+  encoder would have to hold a copy open across calls).
+- **The format before that,** in `main`'s history up to commit `d62f394`: literal runs
   of 1–32 bytes and copies of 3–18 bytes up to 128 back, with 8-bit hash chains by
   default. Measured on the same files, the
   current format is 5.5 points smaller on the README's text and 1.9 on its binaries,
@@ -187,18 +203,20 @@ Before pushing:
 2. **A wider window.** The deleted 512-back layout measured about 1.4 points more on
    text, at twice the decoder memory and over 3 times the encoder memory. It would
    need reimplementing on the current code.
-3. **Long copies.** A 3-symbol long-copy token reaching 4 KB back was simulated:
+3. **Far copies.** A 3-symbol copy token reaching 4 KB back was simulated:
    about half the size on text and 14 points less on binaries, but about 4.2 KB of
    decoder state and 13 KB of encoder state (estimates, never implemented). The
-   owner chose to set it aside ("no long copies for now").
+   owner chose to set it aside ("no long copies for now", meaning long-distance;
+   long-length copies within 256 back are now in the format).
 4. **Portability check in CI.** There is no CI. The 32-bit and big-endian checks
    are run by hand.
 
 ## Review history
 
-The code has had two adversarial reviews, written in the style of Linus Torvalds at
-the owner's request, on the previous format's code. All their bugs and nits are
-fixed, and the fixes carried over to the current format:
+The code has had three adversarial reviews, written in the style of Linus Torvalds
+at the owner's request. The first two were on the 1–32 / 3–18 format's code, the
+third on the 1–24 / 3–12 format's. All their bugs and nits are fixed, and the
+fixes carried over to the current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
   corrupting memory; a test that couldn't fail; one callback per token; field
@@ -207,5 +225,8 @@ fixed, and the fixes carried over to the current format:
 - **Second review:** the Makefile dropping its own flags; the README decoding twice;
   no trailing newline from the CLI; undocumented callback re-entry; the size helper
   wrapping.
+- **Third review:** comments with stale constants; the format comment's layout;
+  no tests of the extreme `HASH_BITS`/`ENC_BUF` settings (now `config-check`); the
+  size-bound test stopping short of the window.
 
 Its one remaining design question is open decision 1 above.

@@ -25,7 +25,7 @@ check: test test-brute config-check abi-check cli-check
 # HASH_BITS,ENC_BUF pairs: the smallest and largest hash tables, and the
 # largest encoder buffer with both finders. (The default ENC_BUF is already
 # the smallest allowed.)
-CONFIGS = 1,268 16,268 6,65535 0,65535
+CONFIGS = 1,331 16,331 6,65535 0,65535
 
 config-check:
 	@for c in $(CONFIGS); do \

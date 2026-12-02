@@ -2,6 +2,9 @@
 #include "b64z.h"
 #include <string.h>
 
+/* The copy length code (sym[0] bits 5..2) that means "length in sym[2]". */
+enum { LONG_CODE = B64Z_LONG_COPY - B64Z_MIN_COPY };
+
 static const char ALPHABET[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -73,9 +76,14 @@ static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
 
 static void emit_copy(struct b64z_encoder *e, size_t offset, size_t length)
 {
-    size_t v = offset - 1;                              /* 8 bits */
-    enc_put(e, (length - B64Z_MIN_COPY) << 2 | v >> 6);
+    size_t v    = offset - 1;                           /* 8 bits */
+    int    lng  = length >= B64Z_LONG_COPY;
+    size_t code = lng ? LONG_CODE : length - B64Z_MIN_COPY;
+
+    enc_put(e, code << 2 | v >> 6);
     enc_put(e, v & 63);
+    if (lng)
+        enc_put(e, length - B64Z_LONG_COPY);           /* 0..63 */
 }
 
 /* Bytes in common between buf[i..] and buf[i-off..], up to max. */
@@ -116,13 +124,15 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
  * worst case. Measured at the default 6 bits on the README's test data:
  *   - Text stops improving at 16: deeper search finds nothing better.
  *   - Binaries keep improving up to 256, the most a chain can hold within the
- *     window. There the output is identical to brute force: 57.80% of base64
- *     instead of 58.77%, but about 25% slower.
+ *     window. There the output is identical to brute force: 56.55% of base64
+ *     instead of 56.79% on binaries, and 51.18% instead of 52.28% on static
+ *     libraries, whose long zero runs flood the chains. The cost is speed:
+ *     static libraries compress about twice as slowly.
  *   - The cap bounds the worst case: each position costs at most 16 candidate
  *     comparisons, so no input can drag the encoder toward brute-force speed
- *     (256 candidates per position, 7-8x slower).
+ *     (256 candidates per position, about 5x slower).
  *   - Below 16, compression falls off: depth 8 is 0.2 points worse on text and
- *     0.5 on binaries; depth 4 is 1.6 and 1.7 points worse.
+ *     0.4 on binaries; depth 4 is 1.2 and 1.7 points worse.
  * Speed and worst-case performance matter more here than the last point of
  * ratio, so the depth is not a build option. */
 enum { HASH_DEPTH = 16 };
@@ -286,8 +296,10 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
 {
     if (d->need == 0) {                                 /* token header */
         d->hdr  = (uint8_t)v;
-        d->need = (uint8_t)(v >= B64Z_COPY_CODES        /* ceil(8c/6) */
-                            ? ((v - (B64Z_COPY_CODES - 1)) * 4 + 2) / 3 : 1);
+        if (v >= B64Z_COPY_CODES)                       /* ceil(8c/6) */
+            d->need = (uint8_t)(((v - (B64Z_COPY_CODES - 1)) * 4 + 2) / 3);
+        else
+            d->need = v >> 2 == LONG_CODE ? 2 : 1;
         d->acc  = 0;
         d->bits = 0;
         return B64Z_OK;
@@ -306,9 +318,14 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
         d->bits = (uint8_t)bits;
         if (d->need == 0 && acc != 0)
             return B64Z_E_PAD;
-    } else {                                            /* copy, 2nd symbol */
-        size_t length = (size_t)(d->hdr >> 2) + B64Z_MIN_COPY;
-        size_t offset = (size_t)((d->hdr & 3u) << 6 | v) + 1;
+    } else if (d->need) {                               /* long copy, sym[1] */
+        d->acc = (uint16_t)v;
+    } else {                                            /* copy, last symbol */
+        unsigned code   = d->hdr >> 2u;
+        unsigned low    = code == LONG_CODE ? d->acc : v;
+        size_t   length = code == LONG_CODE ? B64Z_LONG_COPY + v
+                                            : code + B64Z_MIN_COPY;
+        size_t   offset = (size_t)((d->hdr & 3u) << 6 | low) + 1;
         if (offset > d->have)
             return B64Z_E_OFFSET;
         /* Byte at a time so overlapping copies replicate correctly. */

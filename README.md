@@ -5,10 +5,10 @@ character is from the base64 alphabet. Written in C99, tuned for small memory us
 and simple code rather than speed or compression ratio.
 
 - No heap allocation. All state lives in caller-owned structs.
-- Streaming encoder (680 bytes of state) and decoder (288 bytes), or one-shot calls.
+- Streaming encoder (744 bytes of state) and decoder (288 bytes), or one-shot calls.
   Streams can be any length, including over 4 GiB on 32-bit targets.
 - Output can go anywhere base64 can: JSON, logs, email, URLs (after escaping `+` and `/`).
-- About 3.2 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
+- About 3.3 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
   `b64z.h` to your project.
 
 ## Building
@@ -118,12 +118,14 @@ A stream is a sequence of tokens, with no header or terminator. Each character i
 one 6-bit symbol in the RFC 4648 alphabet `A–Z a–z 0–9 + /`, without `=` padding. The
 first symbol, `sym[0]`, gives the token type.
 
-**Copy:** 2 symbols, `sym[0]` = 0–39
+**Copy:** 2 or 3 symbols, `sym[0]` = 0–39
 
 ```
-sym[0]   [5:2] = length − 3                 0–9, so length 3–12
+sym[0]   [5:2] = length code L              0–9
          [1:0] = bits 7–6 of (offset − 1)
 sym[1]   [5:0] = bits 5–0 of (offset − 1)   offset 1–256
+L = 0–8: length = L + 3                     3–11, 2 symbols
+L = 9:   length = 12 + sym[2]               12–75, 3 symbols
 ```
 
 **Literal run:** 1 + ⌈8·count/6⌉ symbols, `sym[0]` = 40–63
@@ -136,7 +138,8 @@ sym[1..] the bytes, packed most significant bit first into 6-bit symbols;
 
 A copy repeats `length` bytes from `offset` bytes back in the output. It may
 overlap itself, so `aaaaaaaaaaa` encodes as `oYQcA`: a 1-byte literal and one 10-byte
-copy at offset 1. Padding bits must be zero, so every token sequence has exactly one
+copy at offset 1, and 64 zero bytes encode as `oAAkAz`: a 1-byte literal and one
+63-byte copy. Padding bits must be zero, so every token sequence has exactly one
 encoding. Incompressible data costs 33 characters per 24 bytes, 3% more than plain
 base64.
 
@@ -145,11 +148,11 @@ base64.
 | Option | Default | Effect |
 |---|---|---|
 | `B64Z_HASH_BITS` | `6` | `1`–`16`: hash chains with a 2^N-byte table. `0`: brute force over all 256 offsets, the smallest and slowest encoder. |
-| `B64Z_ENC_BUF` | `268` | Encoder buffer, at least 268. Larger is faster for hash builds. Must be a plain decimal integer. |
+| `B64Z_ENC_BUF` | `331` | Encoder buffer, at least 331. Larger is faster for hash builds. Must be a plain decimal integer. |
 
 `B64Z_HASH_BITS` and `B64Z_ENC_BUF` change the size of `struct b64z_encoder`, so
 `b64z.c` and every file including `b64z.h` must use the same values. The encoder
-functions are named after the settings (for example `b64z_encoder_init_h6_b268`), so
+functions are named after the settings (for example `b64z_encoder_init_h6_b331`), so
 a mismatch fails to link rather than corrupting memory. Every setting produces
 streams any decoder can read.
 
@@ -159,24 +162,25 @@ The library never touches the heap. Figures below are for x86-64 at `-O2`:
 
 | Build | Encoder state | Text | Binaries |
 |---|---|---|---|
-| `HASH_BITS=0`, brute force | 360 B | 48.88%, 2.10 s | 57.80%, 4.58 s |
-| `HASH_BITS=4` | 632 B | 49.58%, 0.33 s | 59.35%, 0.73 s |
-| `HASH_BITS=6` (default) | 680 B | 48.89%, 0.25 s | 58.77%, 0.61 s |
-| `HASH_BITS=8` | 872 B | 48.88%, 0.23 s | 58.70%, 0.55 s |
-| `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 48.88%, 0.15 s | 58.70%, 0.39 s |
+| `HASH_BITS=0`, brute force | 424 B | 45.11%, 1.20 s | 56.55%, 2.69 s |
+| `HASH_BITS=4` | 696 B | 45.75%, 0.28 s | 57.36%, 0.63 s |
+| `HASH_BITS=6` (default) | 744 B | 45.12%, 0.22 s | 56.79%, 0.55 s |
+| `HASH_BITS=8` | 936 B | 45.11%, 0.18 s | 56.74%, 0.46 s |
+| `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 45.11%, 0.14 s | 56.74%, 0.30 s |
 
 The decoder is the same in every build: 288 B of state. Sizes are percentages of
 plain base64 when compressing 10 MB of text (licences and C headers) and 20 MB of
-binaries from `/bin` through the CLI; lower is better. Times are the best of three
-runs. Decompression runs at about 120 MB/s.
+binaries from `/bin` through the CLI; lower is better. Times are the best of seven
+runs, which vary by about 15%. Decompression runs at about 140 MB/s.
 
-- Use `8` for about 10% more speed, `0` for the smallest encoder, and
-  `ENC_BUF=1024` for speed. Tables above 8 bits gain nothing.
+- Use `8` for about 15% more speed, `0` for the smallest encoder, and
+  `ENC_BUF=1024` for speed. Tables above 8 bits gain under 0.1 point.
 - Hash chains check at most 16 candidates per position. This is fixed: checking
-  every candidate would match brute force exactly (about 1 point smaller on the
-  binaries) but costs speed and lets unusual input slow the encoder toward
-  brute-force speed.
-- Stack: `b64z_encode` uses 992 B with the default settings, because it holds an
+  every candidate would match brute force exactly but costs speed and lets unusual
+  input slow the encoder toward brute-force speed. The gap is widest on data with
+  long zero runs: on 10 MB of static libraries (`.a` files), the default gives
+  52.28% and brute force 51.18%.
+- Stack: `b64z_encode` uses 1,056 B with the default settings, because it holds an
   encoder struct. `b64z_decode` uses 432 B. Streaming calls use at most 240 B, plus
   your callback's stack. For the tightest budget, stream with the structs in static
   memory.
