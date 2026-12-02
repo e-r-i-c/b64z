@@ -118,9 +118,10 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
  *   0     brute force: checks all 256 offsets. The smallest encoder (360
  *         bytes of state instead of 680), but only about 4.5 MB/s through
  *         the CLI.
- *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring, walking
- *         up to B64Z_HASH_DEPTH candidates. The default, N=6 with depth 16
- *         (320 extra bytes), compressed 7-8x faster than brute force through
+ *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring,
+ *         checking at most 16 candidates per position (fixed; b64z.c
+ *         explains why). The default, N=6 (320 extra bytes), compressed
+ *         7-8x faster than brute force through
  *         the CLI, for at most 1 point worse ratio. 8 is about 10% faster for
  *         192 more bytes; 4 compresses about 0.7 points worse; above 8 gains
  *         nothing. README.md has the measurements.
@@ -128,9 +129,6 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
  * finders. Like B64Z_ENC_BUF, must match between library and users. */
 #ifndef B64Z_HASH_BITS
 #define B64Z_HASH_BITS 6
-#endif
-#ifndef B64Z_HASH_DEPTH
-#define B64Z_HASH_DEPTH 16
 #endif
 
 /* Checked here, before the structs use them, so a bad value gets a readable
@@ -141,16 +139,12 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 #if B64Z_HASH_BITS < 0 || B64Z_HASH_BITS > 16
 #error "B64Z_HASH_BITS must be between 0 (brute force) and 16"
 #endif
-#if B64Z_HASH_DEPTH < 1
-#error "B64Z_HASH_DEPTH must be at least 1"
-#endif
 
 /* B64Z_HASH_BITS and B64Z_ENC_BUF change the size of struct b64z_encoder.
  * The encoder functions are therefore renamed after them, e.g.
  * b64z_encoder_init becomes b64z_encoder_init_h6_b268, so code compiled
  * with different settings than the library fails to link instead of
- * corrupting memory. (B64Z_HASH_DEPTH changes no layout and is not part of
- * the name.) */
+ * corrupting memory. */
 #define B64Z_ABI_(name, h, b) name##_h##h##_b##b
 #define B64Z_ABI(name, h, b)  B64Z_ABI_(name, h, b)
 #define b64z_encoder_init   B64Z_ABI(b64z_encoder_init,   B64Z_HASH_BITS, B64Z_ENC_BUF)

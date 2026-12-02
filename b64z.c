@@ -109,6 +109,23 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
 
 #else
 
+/* How many chain candidates find_match() checks per position: fixed at 16.
+ *
+ * This deliberately gives up a little compression for speed and a bounded
+ * worst case. Measured at the default 6 bits on the README's test data:
+ *   - Text stops improving at 16: deeper search finds nothing better.
+ *   - Binaries keep improving up to 256, the most a chain can hold within the
+ *     window. There the output is identical to brute force: 57.80% of base64
+ *     instead of 58.77%, but about 25% slower.
+ *   - The cap bounds the worst case: each position costs at most 16 candidate
+ *     comparisons, so no input can drag the encoder toward brute-force speed
+ *     (256 candidates per position, 7-8x slower).
+ *   - Below 16, compression falls off: depth 8 is 0.2 points worse on text and
+ *     0.5 on binaries; depth 4 is 1.6 and 1.7 points worse.
+ * Speed and worst-case performance matter more here than the last point of
+ * ratio, so the depth is not a build option. */
+enum { HASH_DEPTH = 16 };
+
 static unsigned hash3(const uint8_t *p)
 {
     uint32_t v = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
@@ -138,7 +155,8 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
     e->ins = (uint16_t)i;
 
     c = e->head[hash3(e->buf + i)];
-    for (unsigned d = 0; d < B64Z_HASH_DEPTH && best < max_len; d++) {
+    /* Walk at most HASH_DEPTH candidates, nearest first. */
+    for (unsigned d = 0; d < HASH_DEPTH && best < max_len; d++) {
         size_t off = (uint8_t)(pos - c);
         if (off == 0)
             off = B64Z_WINDOW;

@@ -115,7 +115,7 @@ int main(void)
     out[len] = 0;
     CHECK(strcmp(out, "oYQcA") == 0);       /* lit 'a', copy 10 @1 (sym[0] 28) */
     if (!B64Z_HASH_BITS) printf("finder: brute force\n");
-    else printf("finder: hash chains, %d bits, depth %d\n", B64Z_HASH_BITS, B64Z_HASH_DEPTH);
+    else printf("finder: hash chains, %d bits\n", B64Z_HASH_BITS);
     memset(src, 'a', 20);
     b64z_encode(src, 20, out, sizeof out, &len);
     out[len] = 0;

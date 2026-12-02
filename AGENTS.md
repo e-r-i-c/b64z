@@ -75,12 +75,20 @@ Before pushing:
   per call, the decoder up to `B64Z_WINDOW` bytes, flushing when full and at the end
   of every `write`/`finish`. Callbacks must not call back into the coder that
   invoked them; this is documented in the header.
+- **Hash-chain depth is fixed at 16,** by the owner's decision: speed and
+  worst-case performance matter more than the last point of ratio. Checking the
+  whole chain (up to 256 candidates) would equal brute force, about 1 point
+  smaller on binaries, but about 25% slower, with brute-force speed as the worst
+  case. Don't make it configurable or raise it without asking. The reasoning is in
+  the comment above `HASH_DEPTH` in `b64z.c`.
 - **CLI behaviour:** encoded output ends with a newline; decoding skips CR and LF;
   read errors, write errors and format errors are reported separately.
   `make check` tests all of this.
 
 ## Conventions
 
+- **b64z is unreleased.** Don't keep compatibility with old builds, options or
+  stream formats: no shims, deprecation errors or migration notes.
 - New source files start with `SPDX-License-Identifier: MIT`. The project is MIT,
   copyright "b64z contributors".
 - Every number in `README.md` and the header comments was measured. If a change
@@ -142,8 +150,8 @@ Before pushing:
   First symbols 0–39 start copies (`sym[0]` bits 5–2 = length − 3, bits 1–0 = the
   top 2 offset bits), and 40–63 start literals (count = `sym[0]` − 39). A full
   24-byte run packs into exactly 32 symbols, so the worst case is 1.375 characters
-  per byte. The default match finder is 6-bit hash chains (`B64Z_HASH_BITS=6`,
-  depth 16), whose entries stay 1 byte by reading a distance of 0 mod 256 as 256.
+  per byte. The default match finder is 6-bit hash chains (`B64Z_HASH_BITS=6`),
+  whose entries stay 1 byte by reading a distance of 0 mod 256 as 256.
   Decoder 288 B, default encoder 680 B.
 - **The previous format,** in `main`'s history up to commit `d62f394`: literal runs
   of 1–32 bytes and copies of 3–18 bytes up to 128 back, with 8-bit hash chains by

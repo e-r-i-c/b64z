@@ -137,7 +137,6 @@ base64.
 | Option | Default | Effect |
 |---|---|---|
 | `B64Z_HASH_BITS` | `6` | `1`–`16`: hash chains with a 2^N-byte table. `0`: brute force over all 256 offsets, the smallest and slowest encoder. |
-| `B64Z_HASH_DEPTH` | `16` | Chain candidates checked per position. |
 | `B64Z_ENC_BUF` | `268` | Encoder buffer, at least 268. Larger is faster for hash builds. Must be a plain decimal integer. |
 
 `B64Z_HASH_BITS` and `B64Z_ENC_BUF` change the size of `struct b64z_encoder`, so
@@ -156,7 +155,6 @@ The library never touches the heap. Figures below are for x86-64 at `-O2`:
 | `HASH_BITS=4` | 632 B | 49.58%, 0.33 s | 59.35%, 0.73 s |
 | `HASH_BITS=6` (default) | 680 B | 48.89%, 0.25 s | 58.77%, 0.61 s |
 | `HASH_BITS=8` | 872 B | 48.88%, 0.23 s | 58.70%, 0.55 s |
-| `HASH_BITS=8`, `HASH_DEPTH=64` | 872 B | 48.88%, 0.23 s | 57.96%, 0.61 s |
 | `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 48.88%, 0.15 s | 58.70%, 0.39 s |
 | Previous format, default build | 624 B | 54.35%, 0.20 s | 60.68%, 0.48 s |
 
@@ -168,9 +166,12 @@ better. Times are the best of three runs. Decompression runs at about 120 MB/s.
 - Against the previous format, the default build is 5.5 points smaller on this text,
   1.9 on the binaries, and 10–11 on less repetitive text such as licences alone. It
   is about 25% slower.
-- Use `8` for about 10% more speed, `0` for the smallest encoder, `8` with
-  `HASH_DEPTH=64` for the best compression on binaries, and `ENC_BUF=1024` for speed.
-  Tables above 8 bits gain nothing.
+- Use `8` for about 10% more speed, `0` for the smallest encoder, and
+  `ENC_BUF=1024` for speed. Tables above 8 bits gain nothing.
+- Hash chains check at most 16 candidates per position. This is fixed: checking
+  every candidate would match brute force exactly (about 1 point smaller on the
+  binaries) but costs speed and lets unusual input slow the encoder toward
+  brute-force speed.
 - Stack: `b64z_encode` uses 992 B with the default settings, because it holds an
   encoder struct. `b64z_decode` uses 432 B. Streaming calls use at most 240 B, plus
   your callback's stack. For the tightest budget, stream with the structs in static
