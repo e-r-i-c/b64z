@@ -47,7 +47,7 @@ static int sym_value(char c)
  * 0xB704CE, MSB-first, no final xor. A nibble at a time, through a 16-entry
  * table of 64 bytes instead of the usual 1 KB one. CRC_TAB[i] is what
  * shifting nibble i out of the top of the register feeds back into it. */
-enum { CRC_INIT = 0xB704CE };
+#define CRC_INIT 0xB704CEu  /* not an enum: an int may be only 16 bits */
 
 static const uint32_t CRC_TAB[16] = {
     0x000000, 0x864CFB, 0x8AD50D, 0x0C99F6, 0x93E6E1, 0x15AA1A, 0x1933EC, 0x9F7F17,

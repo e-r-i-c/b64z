@@ -198,8 +198,8 @@ struct b64z_encoder {
     uint8_t       nout;   /* chars waiting in out                      */
     int8_t        err;
 #if B64Z_HASH_BITS
-    uint8_t       head[1u << B64Z_HASH_BITS]; /* hash -> latest pos mod 256 */
-    uint8_t       prev[B64Z_WINDOW];          /* pos -> previous same-hash pos */
+    uint8_t       head[1ul << B64Z_HASH_BITS]; /* hash -> latest pos mod 256 */
+    uint8_t       prev[B64Z_WINDOW];           /* pos -> previous same-hash pos */
 #endif
     char          out[B64Z_ENC_OUT];
     uint8_t       buf[B64Z_ENC_BUF];
