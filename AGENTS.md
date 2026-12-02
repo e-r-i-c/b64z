@@ -136,7 +136,7 @@ Before pushing:
 - This environment's stop hook asks for uncommitted changes to be committed and
   pushed at the end of a turn.
 
-## Format history and branches
+## Format history
 
 - **`main`:** literal runs of 1–24 bytes and copies of 3–12 bytes up to 256 back.
   First symbols 0–39 start copies (`sym[0]` bits 5–2 = length − 3, bits 1–0 = the
@@ -145,22 +145,23 @@ Before pushing:
   per byte. The default match finder is 6-bit hash chains (`B64Z_HASH_BITS=6`,
   depth 16), whose entries stay 1 byte by reading a distance of 0 mod 256 as 256.
   Decoder 288 B, default encoder 680 B.
-- **The previous format,** in `main`'s history before the merge of
-  `experiment/offset-256`: literal runs of 1–32 bytes and copies of 3–18 bytes up to
-  128 back, with 8-bit hash chains by default. Measured on the same files, the
+- **The previous format,** in `main`'s history up to commit `d62f394`: literal runs
+  of 1–32 bytes and copies of 3–18 bytes up to 128 back, with 8-bit hash chains by
+  default. Measured on the same files, the
   current format is 5.5 points smaller on the README's text and 1.9 on its binaries,
   for 128 B more decoder and 56 B more default encoder state, and compresses about
   25% slower. Its streams are not compatible with the current format's.
-- **`experiment/offset-256`:** the branch the current format was developed on,
-  merged into `main` by fast-forward. It can be deleted.
-- **`experiment/literal-codes`:** an alternative format, fully implemented and
-  tested, **not merged**: literal runs of 1–16 bytes and copies of 3–8 bytes up to
-  512 back. It is based on the previous format's code, not the current one. It
-  compresses about 1.4 points better than the current format on the README's text
-  and 1.3–1.7 on its binaries, for twice the decoder memory (544 B) and over 3 times
-  the encoder memory (2,152 B, with 8-bit hash chains). Its `experiments/` directory
-  holds the format simulators (`formatsim.c`, `copysim.c`) and `literal-codes.md`,
-  which records every layout tried, including the one now in `main`.
+- **`main` is the only branch.** The owner had both experiment branches deleted:
+  - `experiment/offset-256`, where the current format was developed. It was merged
+    into `main` by fast-forward, so nothing was lost.
+  - `experiment/literal-codes`, never merged; its last commit was `3304170`. It
+    held a 512-back format (literal runs of 1–16 bytes, copies of 3–8 bytes),
+    measured about 1.4 points better than the current format on the README's text
+    and 1.3–1.7 on its binaries, for twice the decoder memory (544 B) and over 3
+    times the encoder memory (2,152 B). It also held the format simulators
+    (`experiments/formatsim.c`, `experiments/copysim.c`) and the write-up of every
+    layout tried (`experiments/literal-codes.md`). GitHub may still serve the
+    commit by its hash for a while; nothing else keeps a copy.
 
 ## Open decisions: the owner's call, don't decide them yourself
 
@@ -171,9 +172,9 @@ Before pushing:
    proposed, which could also carry a "short copies only" profile flag so that small
    decoders can reject streams they can't handle. Nothing is implemented; raise it
    only if the owner asks.
-2. **A wider window.** The 512-back layout on `experiment/literal-codes` is still
-   available, for about 1.4 points more on text, at twice the decoder memory and
-   over 3 times the encoder memory.
+2. **A wider window.** The deleted 512-back layout measured about 1.4 points more on
+   text, at twice the decoder memory and over 3 times the encoder memory. It would
+   need reimplementing on the current code.
 3. **Long copies.** A 3-symbol long-copy token reaching 4 KB back was simulated:
    about half the size on text and 14 points less on binaries, but about 4.2 KB of
    decoder state and 13 KB of encoder state (estimates, never implemented). The

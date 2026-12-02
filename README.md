@@ -132,10 +132,6 @@ copy at offset 1. Padding bits must be zero, so every token sequence has exactly
 encoding. Incompressible data costs 33 characters per 24 bytes, 3% more than plain
 base64.
 
-**Compatibility.** Earlier versions of b64z used literal runs of 1–32 bytes and
-copies of 3–18 bytes up to 128 back. Those streams are not compatible with this
-format, and nothing in a stream says which format it uses.
-
 ## Compile-time options
 
 | Option | Default | Effect |
