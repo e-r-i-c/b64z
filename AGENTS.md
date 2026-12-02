@@ -19,7 +19,7 @@ memory cost and report it alongside its gains.
 | `b64z.c` | The whole library: streaming encoder and decoder, plus one-shot wrappers |
 | `b64z_cli.c` | `b64z -c` / `-d` / `-V` CLI; streams through a fixed 4 KB buffer |
 | `test.c` | The test suite, including an independent reference encoder |
-| `Makefile` | Build, `check`, `check-32`, link-mismatch and CLI checks |
+| `Makefile` | Build, `check`, `check-32`, configuration, link-mismatch and CLI checks |
 | `README.md` | Format, API, options, measured memory and performance, portability |
 
 ## Build and verify
@@ -80,8 +80,9 @@ Before pushing:
   worst-case performance matter more than the last point of ratio. Checking the
   whole chain (up to 256 candidates) would equal brute force: 0.2 points smaller
   on binaries and 1.1 on zero-heavy static libraries, but those compress about
-  twice as slowly, with brute-force speed as the worst case. Don't make it configurable or raise it without asking. The reasoning is in
-  the comment above `HASH_DEPTH` in `b64z.c`.
+  twice as slowly, with brute-force speed as the worst case. Don't make it
+  configurable or raise it without asking. The reasoning is in the comment above
+  `HASH_DEPTH` in `b64z.c`.
 - **CLI behaviour:** encoded output ends with a newline; decoding skips CR and LF;
   read errors, write errors and format errors are reported separately.
   `make check` tests all of this.
@@ -176,50 +177,52 @@ Before pushing:
   4-byte runs 2 header bits, which waste 4 padding bits the same way, gained only
   about 0.2 more for runs capped at 18, and was not adopted.
 - **Before long copies,** up to commit `4d875cc`: literal runs of 1–24 bytes as
-  above, and copies that stopped at 12 bytes (L 9 was length 12, 2 symbols). The owner asked for better coding of
-  long runs of repeated bytes, and chose this layout (option A) from several
-  simulated ones. Measured on the same files, long copies are 3.8 points smaller
-  on the README's text, 2.0 on its binaries and 1.2 on 10 MB of static libraries,
-  for 64 B more encoder state (lookahead 268 → 331) and no decoder change. Speed
-  is unchanged within noise. The rejected layouts, all with brute-force parsing:
-  a run token stealing literal count 24 (gains on runs only, worse worst case); a
-  token continuing the previous copy (worse everywhere); giving long copies two
-  or three length codes (worse); and chaining extra length symbols for unbounded
-  runs (same on real data, only wins on runs of thousands of bytes, and the
-  encoder would have to hold a copy open across calls).
-- **The format before that,** in `main`'s history up to commit `d62f394`: literal runs
-  of 1–32 bytes and copies of 3–18 bytes up to 128 back, with 8-bit hash chains by
-  default. Measured on the same files, the
-  current format is 5.5 points smaller on the README's text and 1.9 on its binaries,
-  for 128 B more decoder and 56 B more default encoder state, and compresses about
-  25% slower. Its streams are not compatible with the current format's.
+  above, and copies that stopped at 12 bytes (L 9 was length 12, 2 symbols). The
+  owner asked for better coding of long runs of repeated bytes, and chose this
+  layout (option A) from several simulated ones. Measured on the same files, long
+  copies are 3.8 points smaller on the README's text, 2.0 on its binaries and 1.2 on
+  10 MB of static libraries, for 64 B more encoder state (lookahead 268 → 331) and
+  no decoder change. Speed is unchanged within noise. The rejected layouts, all with
+  brute-force parsing: a run token stealing literal count 24 (gains on runs only,
+  worse worst case); a token continuing the previous copy (worse everywhere); giving
+  long copies two or three length codes (worse); and chaining extra length symbols
+  for unbounded runs (same on real data, only wins on runs of thousands of bytes,
+  and the encoder would have to hold a copy open across calls).
+- **The 128-back format,** in `main`'s history up to commit `d62f394`: literal
+  runs of 1–32 bytes and copies of 3–18 bytes up to 128 back, with 8-bit hash
+  chains by default. Measured on the same files, its successor (1–24 / 3–12, 256
+  back) was 5.5 points smaller on the README's text and 1.9 on its binaries, for
+  128 B more decoder and 56 B more default encoder state, and compressed about 25%
+  slower.
+- **No two of these formats are compatible.** Streams carry no version, so a
+  decoder of one format misreads another's streams (see open decision 1).
 - **`main` is the only branch.** The owner had both experiment branches deleted:
-  - `experiment/offset-256`, where the current format was developed. It was merged
+  - `experiment/offset-256`, where the 256-back format was developed. It was merged
     into `main` by fast-forward, so nothing was lost.
-  - `experiment/literal-codes`, never merged; its last commit was `3304170`. It
-    held a 512-back format (literal runs of 1–16 bytes, copies of 3–8 bytes),
-    measured about 1.4 points better than the current format on the README's text
-    and 1.3–1.7 on its binaries, for twice the decoder memory (544 B) and over 3
-    times the encoder memory (2,152 B). It also held the format simulators
-    (`experiments/formatsim.c`, `experiments/copysim.c`) and the write-up of every
-    layout tried (`experiments/literal-codes.md`). GitHub may still serve the
-    commit by its hash for a while; nothing else keeps a copy.
+  - `experiment/literal-codes`, never merged; its last commit was `3304170`. It held a
+    512-back format (literal runs of 1–16 bytes, copies of 3–8 bytes), measured
+    about 1.4 points better than the 1–24 / 3–12 format on the README's text and
+    1.3–1.7 on its binaries (not compared with anything since), for twice the
+    decoder memory (544 B) and over 3 times the encoder memory (2,152 B). It also
+    held the format simulators (`experiments/formatsim.c`, `experiments/copysim.c`)
+    and the write-up of every layout tried (`experiments/literal-codes.md`). GitHub
+    may still serve the commit by its hash for a while; nothing else keeps a copy.
 
 ## Open decisions: the owner's call, don't decide them yourself
 
 1. **A version marker.** Streams have no header, magic number or version, so
-   streams from before the 256-back format can't be told apart from current ones.
-   **The owner has said format compatibility is no concern,** so format changes
-   don't need to preserve or detect old streams. A one-symbol stream header was
-   proposed, which could also carry a "short copies only" profile flag so that small
-   decoders can reject streams they can't handle. Nothing is implemented; raise it
-   only if the owner asks.
-2. **A wider window.** The deleted 512-back layout measured about 1.4 points more on
-   text, at twice the decoder memory and over 3 times the encoder memory. It would
-   need reimplementing on the current code.
-3. **Far copies.** A 3-symbol copy token reaching 4 KB back was simulated:
-   about half the size on text and 14 points less on binaries, but about 4.2 KB of
-   decoder state and 13 KB of encoder state (estimates, never implemented). The
+   streams from any earlier format can't be told apart from current ones. **The
+   owner has said format compatibility is no concern,** so format changes don't
+   need to preserve or detect old streams. A one-symbol stream header was proposed
+   to fix this. Nothing is implemented; raise it only if the owner asks.
+2. **A wider window.** The deleted 512-back layout measured about 1.4 points better
+   than the 1–24 / 3–12 format on text, at twice the decoder memory and over 3
+   times the encoder memory. Both formats are now outdated, so the gain over the
+   current format is unknown. It would need reimplementing on the current code.
+3. **Far copies.** A 3-symbol copy token reaching 4 KB back was simulated against
+   an earlier format: about half the size on text and 14 points less on binaries,
+   but about 4.2 KB of decoder state and 13 KB of encoder state (estimates, never
+   implemented). The
    owner chose to set it aside ("no long copies for now", meaning long-distance;
    long-length copies within 256 back are now in the format).
 4. **Portability check in CI.** There is no CI. The 32-bit and big-endian checks
