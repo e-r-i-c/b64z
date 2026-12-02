@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* b64z -c < in > out   |   b64z -d < in > out
+/* b64z -c < in > out   |   b64z -d < in > out   |   b64z -V
  * Streams in fixed memory: one 4 KB I/O buffer plus the coder state.
  * Encoded output ends with a newline, like any Unix text file. When
  * decoding, CR and LF are skipped, so that newline and line-wrapped input
@@ -31,8 +31,14 @@ int main(int argc, char **argv)
     size_t n;
     int rc = 0;
 
+    if (argc == 2 && !strcmp(argv[1], "-V")) {
+        if (puts("b64z " B64Z_VERSION) == EOF || fflush(stdout) == EOF)
+            return fail_io("write");
+        return 0;
+    }
     if (argc != 2 || (strcmp(argv[1], "-c") && strcmp(argv[1], "-d"))) {
-        fprintf(stderr, "usage: %s -c|-d < in > out\n", argv[0]);
+        fprintf(stderr, "usage: %s -c|-d < in > out, or %s -V for the version\n",
+                argv[0], argv[0]);
         return 2;
     }
 

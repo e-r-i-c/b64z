@@ -46,15 +46,16 @@ abi-check:
 		echo "abi-check: FAIL, mismatched build linked"; rm -f abi-lib.o abi-bad; exit 1; \
 	fi; rm -f abi-lib.o; echo "abi-check: mismatched build refused to link"
 
-# The CLI must end its output with a newline, round-trip through a pipe, and
-# tell read errors, write errors and bad input apart.
+# The CLI must print its version, end its output with a newline, round-trip
+# through a pipe, and tell read errors, write errors and bad input apart.
 cli-check: b64z
-	@printf 'hello' | ./b64z -c | wc -l | grep -q '^ *1$$' && \
+	@./b64z -V | grep -qx 'b64z [0-9]*\.[0-9]*\.[0-9]*' && \
+	 printf 'hello' | ./b64z -c | wc -l | grep -q '^ *1$$' && \
 	 printf 'hello' | ./b64z -c | ./b64z -d | grep -qx 'hello' && \
 	 printf 'oQR' | ./b64z -d 2>&1 >/dev/null | grep -q 'padding' && \
 	 ./b64z -c < / 2>&1 >/dev/null | grep -q 'read error' && \
 	 ./b64z -c < b64z.c 2>&1 >/dev/full | grep -q 'write error' && \
-	 echo "cli-check: newline, round trip and error reporting ok" || \
+	 echo "cli-check: version, newline, round trip and error reporting ok" || \
 	 { echo "cli-check: FAIL"; exit 1; }
 
 # Run all of make check as a 32-bit (-m32) build. Needs a 32-bit toolchain,

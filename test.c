@@ -110,6 +110,13 @@ int main(void)
     printf("sizeof encoder %zu, decoder %zu\n",
            sizeof(struct b64z_encoder), sizeof(struct b64z_decoder));
 
+    /* The version string and numbers must agree. */
+    snprintf(out, sizeof out, "%d.%d.%d", B64Z_VERSION_MAJOR,
+             B64Z_VERSION_MINOR, B64Z_VERSION_PATCH);
+    CHECK(strcmp(out, B64Z_VERSION) == 0);
+    CHECK(B64Z_VERSION_NUMBER == B64Z_VERSION_MAJOR * 10000 +
+          B64Z_VERSION_MINOR * 100 + B64Z_VERSION_PATCH);
+
     /* Hand-checked vectors against the spec. */
     b64z_encode((const uint8_t *)"A", 1, out, sizeof out, &len);
     CHECK(len == 3 && memcmp(out, "oQQ", 3) == 0);       /* literal, sym[0] 40 */

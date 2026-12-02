@@ -28,6 +28,7 @@ The flags the code needs (`-std=c99` and the warnings) are always applied; your
 ```bash
 ./b64z -c < input > output.b64z
 ./b64z -d < output.b64z > input
+./b64z -V                          # prints the version, e.g. "b64z 0.1.0"
 ```
 
 The CLI streams in fixed memory. Encoded output ends with a newline, and decoding
@@ -36,6 +37,13 @@ are reported separately, with exit status 1. On bad input, everything decoded be
 the error has already been written.
 
 ## Library API
+
+### Version
+
+`b64z.h` defines `B64Z_VERSION` (`"0.1.0"`), `B64Z_VERSION_MAJOR`, `_MINOR` and
+`_PATCH`, and `B64Z_VERSION_NUMBER` (major × 10000 + minor × 100 + patch) for
+`#if` tests. b64z is pre-1.0: any release may change the API or the stream format,
+and streams carry no version marker, so encode and decode with the same version.
 
 ### One-shot
 

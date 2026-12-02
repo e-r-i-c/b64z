@@ -29,6 +29,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Library version. Before 1.0, any release may change the API or the stream
+ * format, and streams carry no version of their own. B64Z_VERSION_NUMBER is
+ * major * 10000 + minor * 100 + patch, for #if tests. */
+#define B64Z_VERSION_MAJOR 0
+#define B64Z_VERSION_MINOR 1
+#define B64Z_VERSION_PATCH 0
+#define B64Z_VERSION       "0.1.0"
+#define B64Z_VERSION_NUMBER \
+    (B64Z_VERSION_MAJOR * 10000 + B64Z_VERSION_MINOR * 100 + B64Z_VERSION_PATCH)
+
 enum {
     B64Z_OK       =  0,
     B64Z_E_SPACE  = -1, /* dst too small; *out_len holds the size needed  */

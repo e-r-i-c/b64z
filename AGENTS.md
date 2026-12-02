@@ -17,7 +17,7 @@ memory cost and report it alongside its gains.
 |---|---|
 | `b64z.h` | Public API, the format description, compile-time options, the structs |
 | `b64z.c` | The whole library: streaming encoder and decoder, plus one-shot wrappers |
-| `b64z_cli.c` | `b64z -c` / `b64z -d` CLI; streams through a fixed 4 KB buffer |
+| `b64z_cli.c` | `b64z -c` / `-d` / `-V` CLI; streams through a fixed 4 KB buffer |
 | `test.c` | The test suite, including an independent reference encoder |
 | `Makefile` | Build, `check`, `check-32`, link-mismatch and CLI checks |
 | `README.md` | Format, API, options, measured memory and performance, portability |
@@ -90,6 +90,10 @@ Before pushing:
 
 - **b64z is unreleased.** Don't keep compatibility with old builds, options or
   stream formats: no shims, deprecation errors or migration notes.
+- **Version:** the `B64Z_VERSION*` macros in `b64z.h`, starting at 0.1.0. Update
+  `B64Z_VERSION` together with the three numbers (`test.c` checks they agree) and
+  the example in `README.md`. Don't bump it or tag a release unless the owner
+  asks; the owner decides when and by how much.
 - New source files start with `SPDX-License-Identifier: MIT`. The project is MIT,
   copyright "b64z contributors".
 - Every number in `README.md` and the header comments was measured. If a change
