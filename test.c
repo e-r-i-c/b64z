@@ -146,6 +146,23 @@ int main(void)
     b64z_encode((const uint8_t *)"\xff\x80", 2, out, sizeof out, &len);
     out[len] = 0;
     CHECK(strcmp(out, "s/4A") == 0);       /* run of 2: 44, 16 bits + 2 pad */
+
+    /* A single byte with each value of its top 2 bits, i.e. each of the four
+     * headers 40..43, both ways. */
+    {
+        static const uint8_t byte[4] = { 0x00, 0x41, 0x9f, 0xff };
+        static const char *const sym[4] = { "oA", "pB", "qf", "r/" };
+        for (int k = 0; k < 4; k++) {
+            uint8_t b;
+            b64z_encode(&byte[k], 1, out, sizeof out, &len);
+            CHECK(len == 2 && memcmp(out, sym[k], 2) == 0);
+            CHECK(b64z_decode(sym[k], 2, &b, 1, &len) == B64Z_OK && len == 1 && b == byte[k]);
+        }
+    }
+    /* The encoder never emits two single-byte tokens in a row (it would use a
+     * run), but they are valid and must decode. */
+    CHECK(b64z_decode("pBqfr/", 6, dec, 3, &len) == B64Z_OK && len == 3 &&
+          memcmp(dec, "A\x9f\xff", 3) == 0);
     memset(src, 0, 64);
     b64z_encode(src, 64, out, sizeof out, &len);
     out[len] = 0;
