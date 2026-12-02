@@ -135,9 +135,12 @@ Before pushing:
   library makes no allocations.
 - **Stack:** GCC's `-fcallgraph-info=su` for the static worst case, confirmed by
   running each call on a thread stack pre-filled with a pattern.
-- **Large streams:** the 4.5 GiB test pipes generated data, made of short random
-  runs plus copies so that copies cross the 4 GiB mark, through the 32-bit CLI,
-  and compares input and output checksums.
+- **Large streams:** the 4.5 GiB test pipes 4,831,838,208 bytes of generated data
+  through the 32-bit CLI (`-c | -d`) and compares input and output checksums. The
+  data alternates 1–8 random bytes (values 0–15) with copies of 3–75 bytes from
+  1–256 back, so copies and long copies occur everywhere, including across the
+  4 GiB mark. Last run on commit `b7ac992` (the current format): identical, 72 s.
+  Re-run it after any change to the format or the decoder's counters.
 
 ## Environment quirks seen in this container
 
