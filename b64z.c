@@ -150,10 +150,10 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
  *     window. There the output is identical to brute force: 54.09% of base64
  *     instead of 54.31% on binaries, and 48.69% instead of 49.80% on static
  *     libraries, whose long zero runs flood the chains. The cost is speed:
- *     static libraries compress about twice as slowly.
+ *     static libraries compress about 1.5x as slowly.
  *   - The cap bounds the worst case: each position costs at most 16 candidate
  *     comparisons, so no input can drag the encoder toward brute-force speed
- *     (256 candidates per position, about 8x slower).
+ *     (256 candidates per position, 5-6x slower).
  *   - Below 16, compression falls off: depth 8 is 0.2 points worse on text and
  *     0.4 on binaries; depth 4 is 1.2 and 1.7 points worse.
  * Speed and worst-case performance matter more here than the last point of

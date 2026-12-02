@@ -80,7 +80,7 @@ Before pushing:
   worst-case performance matter more than the last point of ratio. Checking the
   whole chain (up to 256 candidates) would equal brute force: 0.2 points smaller
   on binaries and 1.1 on zero-heavy static libraries, but those compress about
-  twice as slowly, with brute-force speed as the worst case. Don't make it
+  1.5x as slowly, with brute-force speed as the worst case. Don't make it
   configurable or raise it without asking. The reasoning is in the comment above
   `HASH_DEPTH` in `b64z.c`.
 - **CLI behaviour:** encoded output ends with a newline; decoding skips CR and LF;
@@ -125,7 +125,10 @@ Before pushing:
   the CLI's trailing newline.
 - **Time** is the best of seven runs with `/usr/bin/time` (from the `time` package),
   interleaving the builds being compared. Runs here vary by about 15%, so treat
-  smaller differences as noise. The brute-force build is also sensitive to code
+  smaller differences as noise. The machine itself also drifts: one batch ran
+  about 30% slower across every build than a batch an hour later. So compare only
+  numbers from the same interleaved batch, and re-time a whole table at once
+  rather than one row. The brute-force build is also sensitive to code
   layout: an unrelated change moved it from 1.0 to 1.6 s on 5 MB at `-O2`, while
   `-falign-loops=32` or `-O3` put both versions at 1.3 s. Check with those flags
   before blaming a change for a brute-force slowdown.

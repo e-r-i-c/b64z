@@ -169,22 +169,22 @@ The library never touches the heap. Figures below are for x86-64 at `-O2`:
 
 | Build | Encoder state | Text | Binaries |
 |---|---|---|---|
-| `HASH_BITS=0`, brute force | 424 B | 44.64%, 2.32 s | 54.09%, 5.22 s |
-| `HASH_BITS=4` | 696 B | 45.27%, 0.38 s | 54.90%, 0.86 s |
-| `HASH_BITS=6` (default) | 744 B | 44.65%, 0.25 s | 54.31%, 0.62 s |
-| `HASH_BITS=8` | 936 B | 44.64%, 0.23 s | 54.26%, 0.56 s |
-| `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 44.64%, 0.17 s | 54.26%, 0.43 s |
+| `HASH_BITS=0`, brute force | 424 B | 44.64%, 1.18 s | 54.09%, 2.29 s |
+| `HASH_BITS=4` | 696 B | 45.27%, 0.24 s | 54.90%, 0.58 s |
+| `HASH_BITS=6` (default) | 744 B | 44.65%, 0.19 s | 54.31%, 0.46 s |
+| `HASH_BITS=8` | 936 B | 44.64%, 0.17 s | 54.26%, 0.42 s |
+| `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 44.64%, 0.12 s | 54.26%, 0.29 s |
 
 The decoder is the same in every build: 288 B of state. Sizes are percentages of
 plain base64 when compressing 10 MB of text (licences and C headers) and 20 MB of
 binaries from `/bin` through the CLI; lower is better. Times are the best of seven
-runs, which vary by about 15%. Decompression runs at about 120–140 MB/s.
+runs, which vary by about 15%. Decompression runs at about 170 MB/s.
 
 - Use `8` for about 10% more speed, `0` for the smallest encoder, and
   `ENC_BUF=1024` for speed. Tables above 8 bits gain under 0.1 point.
 - Brute force's speed also depends on how the compiler lays out its search loop:
-  the same code has measured 1.0 to 1.6 s on 5 MB of binaries with different
-  alignment flags. The hash builds don't show this.
+  alignment flags alone have moved it by up to 60%. The hash builds don't show
+  this.
 - Hash chains check at most 16 candidates per position. This is fixed: checking
   every candidate would match brute force exactly but costs speed and lets unusual
   input slow the encoder toward brute-force speed. The gap is widest on data with
