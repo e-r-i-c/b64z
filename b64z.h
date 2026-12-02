@@ -3,7 +3,8 @@
  * b64z - a tiny LZ77 compressor (snappy-like) whose output is a string of
  * base64-alphabet characters. Each character carries one 6-bit symbol.
  *
- * Stream = a sequence of tokens, then a mandatory trailer. No header.
+ * Stream = a sequence of tokens, then a trailer. No header. Streams can be
+ * joined: another stream may follow a trailer, continuing the same output.
  * sym[0] of each token says which kind it is:
  *
  *   Copy (2 or 3 symbols), sym[0] = 0..39:
@@ -25,13 +26,18 @@
  *              the final symbol is zero-padded in its low bits.
  *
  *   Trailer (5 chars), after the last token, ending the stream:
- *     '=', then the CRC-24 of all decoded bytes, 4 symbols, most
- *     significant first. CRC-24/OpenPGP (RFC 4880): polynomial 0x864CFB,
- *     initial value 0xB704CE, MSB-first, no final xor. An empty input
- *     encodes as just the trailer, "=twTO".
+ *     '=', then the CRC-24 of the bytes this stream decodes to, 4 symbols,
+ *     most significant first. CRC-24/OpenPGP (RFC 4880): polynomial
+ *     0x864CFB, initial value 0xB704CE, MSB-first, no final xor. An empty
+ *     input encodes as just the trailer, "=twTO".
  *
- * Alphabet: RFC 4648 standard "A-Za-z0-9+/". '=' appears only once, at
- * the start of the trailer; it is not base64 padding.
+ * In joined streams, each trailer covers only its own stream's bytes, but
+ * the window runs on: copies may reach back into the streams before, so a
+ * joined stream decodes only after them. Streams encoded separately never
+ * reach back, so concatenating them always gives valid joined streams.
+ *
+ * Alphabet: RFC 4648 standard "A-Za-z0-9+/". '=' appears only at the start
+ * of a trailer; it is not base64 padding.
  *
  * The library never allocates. All state lives in caller-owned structs and
  * buffers. The one-shot functions are wrappers around the streaming API.
@@ -55,7 +61,7 @@
 enum {
     B64Z_OK       =  0,
     B64Z_E_SPACE  = -1, /* dst too small; *out_len holds the size needed  */
-    B64Z_E_CHAR   = -2, /* invalid character, or one after the trailer    */
+    B64Z_E_CHAR   = -2, /* character outside the alphabet                 */
     B64Z_E_TRUNC  = -3, /* stream ends mid-token or before its trailer    */
     B64Z_E_OFFSET = -4, /* copy reaches back before the start of output   */
     B64Z_E_PAD    = -5, /* nonzero padding bits after a literal run       */
@@ -74,7 +80,8 @@ enum {
 /* Worst-case encoded length (all literals) for n input bytes: 29 symbols per
  * full 21-byte run, plus 2 for one leftover byte, or a header and ceil(8r/6)
  * symbols for a partial run of r >= 2, plus the 5-char trailer. Not
- * NUL-terminated.
+ * NUL-terminated. For joined streams (_finish called more than once), add
+ * up the bound for each stream's bytes.
  *
  * The macro is a constant expression, for sizing static arrays, but it
  * EVALUATES n MORE THAN ONCE, so never pass it anything with side effects,
@@ -106,8 +113,9 @@ int b64z_encode(const uint8_t *src, size_t n,
 /* Decompress src[0..n) into dst (cap bytes). *out_len always receives the
  * number of bytes decoded: the full length on B64Z_OK and B64Z_E_SPACE, or,
  * on a format error, how many bytes decoded before the bad character (the
- * first cap of them are in dst). On B64Z_E_CHECK, that is every byte, and
- * at least one of them is wrong. */
+ * first cap of them are in dst). On B64Z_E_CHECK, that is every byte before
+ * the trailer that failed. Any of them may be wrong, or none, if the damage
+ * is in the trailer itself. */
 int b64z_decode(const char *src, size_t n,
                 uint8_t *dst, size_t cap, size_t *out_len);
 
@@ -187,7 +195,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 struct b64z_encoder {
     b64z_enc_write_fn write;
     void         *ctx;
-    uint32_t      crc;    /* CRC-24 of the input so far                */
+    uint32_t      crc;    /* CRC-24 of this stream's input so far      */
     uint16_t      fill;   /* bytes held in buf                         */
     uint16_t      cur;    /* next byte to encode                       */
     uint16_t      lit;    /* start of the pending literal run          */
@@ -208,12 +216,12 @@ struct b64z_encoder {
 struct b64z_decoder {
     b64z_dec_write_fn write;
     void         *ctx;
-    uint32_t      crc;     /* CRC-24 of the output so far              */
+    uint32_t      crc;     /* CRC-24 of this stream's output so far    */
     uint16_t      acc;     /* literal bits, or a long copy's sym[1]    */
     uint8_t       bits;    /* bits held in acc                         */
     uint8_t       need;    /* symbols left in current token; 0 = header */
     uint8_t       hdr;     /* header symbol of current token, 64 in
-                              the trailer                              */
+                              or right after a trailer                 */
     int8_t        err;
     uint16_t      wi;      /* ring write index, 0..WINDOW-1            */
     uint16_t      fl;      /* first ring byte not yet handed to write  */
@@ -222,10 +230,15 @@ struct b64z_decoder {
 };
 
 /* Usage: init, then any number of _write calls with chunks of any size
- * (including 0), then _finish once. Errors are sticky: after one, every
- * call returns it. To reuse a struct, call init again. Chunking never
- * changes the encoded output: it is byte-identical to b64z_encode on the
- * whole input.
+ * (including 0), then _finish. Errors are sticky: after one, every call
+ * returns it. To reuse a struct, call init again.
+ *
+ * b64z_encoder_finish ends the stream with a trailer. Writing after it
+ * starts a joined stream, so _finish also works as a checkpoint that the
+ * decoder verifies when it gets there; calling it twice in a row adds an
+ * empty stream. Chunking never changes the encoded output, only where
+ * _finish is called does: with one _finish at the end, the output is
+ * byte-identical to b64z_encode on the whole input.
  *
  * On a decoder format error, the callback has already received every byte
  * decoded before the error was detected. For B64Z_E_PAD that includes the
@@ -234,15 +247,17 @@ struct b64z_decoder {
  * never called again.
  *
  * The decoder hands bytes to the callback as they decode, before the
- * trailer can be checked: treat them as unverified until
- * b64z_decoder_finish returns B64Z_OK. Anything after the trailer is
- * B64Z_E_CHAR. */
+ * trailer that covers them can be checked: treat them as unverified until
+ * b64z_decoder_finish returns B64Z_OK. Joined streams decode as one: their
+ * bytes come out in order, and b64z_decoder_finish checks that the input
+ * ended right after a trailer. Input cut off exactly between two joined
+ * streams looks like a complete, shorter stream. */
 void b64z_encoder_init(struct b64z_encoder *e, b64z_enc_write_fn write, void *ctx);
 int  b64z_encoder_write(struct b64z_encoder *e, const uint8_t *src, size_t n);
 int  b64z_encoder_finish(struct b64z_encoder *e);
 
 void b64z_decoder_init(struct b64z_decoder *d, b64z_dec_write_fn write, void *ctx);
 int  b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n);
-int  b64z_decoder_finish(struct b64z_decoder *d);  /* checks the trailer arrived */
+int  b64z_decoder_finish(struct b64z_decoder *d);  /* checks input ended after a trailer */
 
 #endif

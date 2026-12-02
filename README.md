@@ -37,9 +37,10 @@ The flags the code needs (`-std=c99` and the warnings) are always applied; your
 The CLI streams in fixed memory. Encoded output ends with a newline, and decoding
 skips CR and LF, so line-wrapped input works. Read errors, write errors and bad input
 are reported separately, with exit status 1. On bad input, everything decoded before
-the error has already been written. A checksum mismatch is found only at the end,
-so by then all the output has been written, and some of it is wrong: decode to a
-temporary file and keep it only if `b64z -d` succeeds.
+the error has already been written. A checksum mismatch is found only at the end of
+a stream, after its output has been written, so that output may be wrong: decode to
+a temporary file and keep it only if `b64z -d` succeeds. Encoded files can be
+concatenated: `cat a.b64z b.b64z | ./b64z -d` decodes both, one after the other.
 
 ## Library API
 
@@ -98,11 +99,16 @@ the decoder's (`b64z_dec_write_fn`) up to 256 bytes. Both are called when their
 buffer fills and at the end of each `write` or `finish`.
 
 - Chunks can be any size, split anywhere. Chunking never changes the encoded output.
+- `b64z_encoder_finish` ends the stream with its trailer, but you can keep writing:
+  that starts a [joined stream](#joined-streams), so `finish` also works as a
+  checkpoint the decoder verifies when it gets there. Calling it twice in a row adds
+  an empty stream.
 - Errors are sticky, and the first one is reported. After a format error, the
   callback has already received everything decoded before it. A callback that has
   failed is never called again.
 - The decoder passes bytes on as it decodes them, before it can check the trailer.
-  Treat them as unverified until `b64z_decoder_finish` returns `B64Z_OK`.
+  Treat them as unverified until `b64z_decoder_finish` returns `B64Z_OK`. On
+  `B64Z_E_CHECK` they may be wrong, or all correct if the trailer itself was damaged.
 - The callback's `data` pointer is valid only during the call. A callback must not
   call back into the coder that invoked it; passing data to a different coder is fine.
 - To reuse a struct, call its `init` function again.
@@ -113,7 +119,7 @@ buffer fills and at the end of each `write` or `finish`.
 |---|---|
 | `B64Z_OK` (0) | Success |
 | `B64Z_E_SPACE` | Destination too small; the length out-parameter holds the size needed |
-| `B64Z_E_CHAR` | Character outside the base64 alphabet, or anything after the trailer |
+| `B64Z_E_CHAR` | Character outside the base64 alphabet |
 | `B64Z_E_TRUNC` | Input ends in the middle of a token or before the trailer is complete |
 | `B64Z_E_OFFSET` | A copy points before the start of the output |
 | `B64Z_E_PAD` | Nonzero padding bits after a literal run |
@@ -126,8 +132,8 @@ buffer fills and at the end of each `write` or `finish`.
 
 A stream is a sequence of tokens, then a 5-character trailer. There is no header.
 Each token character is one 6-bit symbol in the RFC 4648 alphabet `A–Z a–z 0–9 + /`.
-`=` appears once, to start the trailer; it is not base64 padding. The first symbol
-of a token, `sym[0]`, gives its type.
+`=` appears only to start a trailer; it is not base64 padding. The first symbol of a
+token, `sym[0]`, gives its type.
 
 **Copy:** 2 or 3 symbols, `sym[0]` = 0–39
 
@@ -158,12 +164,12 @@ sym[1..] the bytes, packed most significant bit first into 6-bit symbols;
 
 ```
 '='      starts the trailer
-sym[0..3] CRC-24 of all the decoded bytes, most significant 6 bits first
+sym[0..3] CRC-24 of the bytes this stream decodes to, most significant 6 bits first
 ```
 
 The CRC is CRC-24/OpenPGP from RFC 4880: polynomial `0x864CFB`, initial value
 `0xB704CE`, most significant bit first, no final xor. Its check value, for the
-bytes `123456789`, is `0x21CF02`. Nothing may follow the trailer.
+bytes `123456789`, is `0x21CF02`.
 
 A copy repeats `length` bytes from `offset` bytes back in the output. It may
 overlap itself, so `aaaaaaaaaaa` encodes as `phcA=dMyJ`: a literal byte, one 10-byte
@@ -177,7 +183,18 @@ A corrupted stream that still parses passes the checksum by chance about once in
 17 million (2⁻²⁴). Measured on 100-byte to 10 KB pieces of the text and binaries
 below, 240,000 single-character substitutions and 240,000 truncations were all
 rejected. Without the trailer, the decoder accepted 80–90% of those substitutions
-and 8–24% of those truncations, returning wrong data.
+and 8–24% of those truncations, returning wrong data. A CRC only catches accidents:
+anyone who alters a stream on purpose can write a matching trailer.
+
+### Joined streams
+
+Another stream may follow a trailer, and the decoder carries on into it as more of
+the same output. Each trailer covers only its own stream's bytes, but the window
+runs on: a joined stream's copies may reach back into the streams before it, so it
+decodes only after them. Separately encoded streams never reach back, so
+concatenating them always works. Writing after `b64z_encoder_finish` produces a
+joined stream whose copies may reach back. `B64Z_MAX_ENCODED_LEN` is per stream: for
+joined streams, add up the bound for each one's bytes.
 
 ## Compile-time options
 
@@ -261,7 +278,9 @@ and largest hash tables, and the largest encoder buffer with both finders. The
 tests cover:
 
 - hand-checked encodings, trailers and every error code
-- the trailer: required, checked symbol by symbol, and nothing allowed after it
+- the trailer: required, checked symbol by symbol, and starting afresh after it
+- joined streams: concatenated, finished twice, and written after `finish`, with
+  random `finish` points in every round trip compared against the reference
 - 20,000 streams with one character changed, none of which may decode to wrong data
 - copy offsets at the edge of available history
 - callback batching and failure
@@ -272,13 +291,15 @@ tests cover:
 - 200,000 random strings fed to the decoder
 
 It also checks that a mismatched build fails to link, and the CLI's newline, round
-trip and error reporting.
+trip, joined streams and error reporting.
 
 ## Limitations
 
 - The decoder assumes ASCII.
 - There is no length header, and the checksum is checked only at the end of the
   stream, so a streaming decoder passes on corrupt bytes before it can report them.
+- Input cut off exactly between two joined streams decodes without error, as the
+  shorter stream it then looks like.
 
 ## License
 

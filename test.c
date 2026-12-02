@@ -51,25 +51,36 @@ static size_t ref_trailer(char *o, const uint8_t *p, size_t n)
     o[0] = '='; o[1] = AB[c >> 18]; o[2] = AB[c >> 12 & 63]; o[3] = AB[c >> 6 & 63]; o[4] = AB[c & 63];
     return 5;
 }
+/* Joined streams: s[0..n) split at cut[0..ncut), which rise to cut[ncut-1]
+ * == n, each part a stream of its own. A copy never crosses a cut, but the
+ * window does, and each trailer covers its own part only. */
+static size_t ref_encode_parts(const uint8_t *s, const size_t *cut, size_t ncut, char *o)
+{
+    size_t i = 0, len = 0;
+    for (size_t c = 0; c < ncut; c++) {
+        size_t start = i, end = cut[c], lit = i;
+        while (i < end) {
+            size_t ml = end - i < 75 ? end - i : 75, mo = i < 256 ? i : 256, best = 0, boff = 0;
+            for (size_t off = 1; off <= mo && best < ml; off++) {
+                size_t k = 0; while (k < ml && s[i + k] == s[i - off + k]) k++;
+                if (k > best) { best = k; boff = off; }
+            }
+            if (best >= 3) {
+                len += ref_lits(o + len, s + lit, i - lit);
+                o[len++] = AB[(best < 12 ? best - 3 : 9) << 2 | (boff - 1) >> 6];
+                o[len++] = AB[(boff - 1) & 63];
+                if (best >= 12) o[len++] = AB[best - 12];
+                i += best; lit = i;
+            } else i++;
+        }
+        len += ref_lits(o + len, s + lit, end - lit);
+        len += ref_trailer(o + len, s + start, end - start);
+    }
+    return len;
+}
 static size_t ref_encode(const uint8_t *s, size_t n, char *o)
 {
-    size_t i = 0, lit = 0, len = 0;
-    while (i < n) {
-        size_t ml = n - i < 75 ? n - i : 75, mo = i < 256 ? i : 256, best = 0, boff = 0;
-        for (size_t off = 1; off <= mo && best < ml; off++) {
-            size_t k = 0; while (k < ml && s[i + k] == s[i - off + k]) k++;
-            if (k > best) { best = k; boff = off; }
-        }
-        if (best >= 3) {
-            len += ref_lits(o + len, s + lit, i - lit);
-            o[len++] = AB[(best < 12 ? best - 3 : 9) << 2 | (boff - 1) >> 6];
-            o[len++] = AB[(boff - 1) & 63];
-            if (best >= 12) o[len++] = AB[best - 12];
-            i += best; lit = i;
-        } else i++;
-    }
-    len += ref_lits(o + len, s + lit, n - lit);
-    return len + ref_trailer(o + len, s, n);
+    return ref_encode_parts(s, &n, 1, o);
 }
 
 /* ---- Growable-in-place test sink with optional failure injection. */
@@ -84,9 +95,11 @@ static int sink_put(struct sink *s, const void *d, size_t n)
 static int sink_chars(void *ctx, const char *d, size_t n)    { return sink_put(ctx, d, n); }
 static int sink_bytes(void *ctx, const uint8_t *d, size_t n) { return sink_put(ctx, d, n); }
 
-#define BIG 70000
+#define BIG   70000
+#define PARTS 8         /* most joined streams roundtrip() makes */
+#define ELEN  (B64Z_MAX_ENCODED_LEN(BIG) + PARTS * B64Z_MAX_ENCODED_LEN(20))
 static uint8_t src[BIG], dec[BIG];
-static char    enc[B64Z_MAX_ENCODED_LEN(BIG)], ref[B64Z_MAX_ENCODED_LEN(BIG)];
+static char    enc[ELEN], ref[ELEN], enc2[ELEN];
 
 /* Does src[0..n) encode as the tokens tok, then its trailer? */
 static int encodes_as(const void *s, size_t n, const char *tok)
@@ -117,6 +130,24 @@ static int decodes_to(const char *tok, const void *want, size_t n)
     size_t sl = append(s, 0, tok, want, n), len;
     return b64z_decode(s, sl, dec, sizeof dec, &len) == B64Z_OK &&
            len == n && memcmp(dec, want, n) == 0;
+}
+
+/* Encode src as joined streams, finishing at each of cut[0..ncut), in
+ * random chunks of at most max bytes. Returns the encoded length. */
+static size_t encode_parts(const size_t *cut, size_t ncut, size_t max, char *o)
+{
+    struct b64z_encoder e;
+    struct sink s = { (unsigned char *)o, 0, 0, 0, 0 };
+    size_t i = 0;
+    b64z_encoder_init(&e, sink_chars, &s);
+    for (size_t c = 0; c < ncut; c++) {
+        for (size_t k; i < cut[c]; i += k) {
+            k = rnd() % (max + 1); if (k > cut[c] - i) k = cut[c] - i;
+            CHECK(b64z_encoder_write(&e, src + i, k) == B64Z_OK);
+        }
+        CHECK(b64z_encoder_finish(&e) == B64Z_OK);
+    }
+    return s.len;
 }
 
 static void roundtrip(size_t n)
@@ -152,6 +183,30 @@ static void roundtrip(size_t n)
     for (size_t i = 0, k; i < rlen; i += k) {
         k = rnd() % (max + 1); if (k > rlen - i) k = rlen - i;
         CHECK(b64z_decoder_write(&d, ref + i, k) == B64Z_OK);
+    }
+    CHECK(b64z_decoder_finish(&d) == B64Z_OK);
+    CHECK(s.len == n && memcmp(src, dec, n) == 0);
+
+    /* Joined streams: _finish at up to 7 random points (repeats make empty
+     * streams) as well as at the end, writing on after each. Brute force
+     * must match the reference, chunking between the cuts must not change
+     * the output, and the decoder must return every byte. */
+    size_t cut[PARTS], ncut = 1 + rnd() % PARTS, bound = 0, jlen;
+    for (size_t c = 0; c < ncut; c++) {
+        size_t v = c + 1 < ncut ? rnd() % (n + 1) : n, j = c;
+        for (; j > 0 && cut[j - 1] > v; j--) cut[j] = cut[j - 1];   /* sorted */
+        cut[j] = v;
+    }
+    jlen = encode_parts(cut, ncut, max, enc);
+    CHECK(encode_parts(cut, ncut, 1 + rnd() % 300, enc2) == jlen && memcmp(enc, enc2, jlen) == 0);
+    if (!B64Z_HASH_BITS) CHECK(ref_encode_parts(src, cut, ncut, ref) == jlen && memcmp(enc, ref, jlen) == 0);
+    for (size_t c = 0; c < ncut; c++) bound += B64Z_MAX_ENCODED_LEN(cut[c] - (c ? cut[c - 1] : 0));
+    CHECK(jlen <= bound);
+    s = (struct sink){ dec, 0, 0, 0, 0 };
+    b64z_decoder_init(&d, sink_bytes, &s);
+    for (size_t i = 0, k; i < jlen; i += k) {
+        k = rnd() % (max + 1); if (k > jlen - i) k = jlen - i;
+        CHECK(b64z_decoder_write(&d, enc + i, k) == B64Z_OK);
     }
     CHECK(b64z_decoder_finish(&d) == B64Z_OK);
     CHECK(s.len == n && memcmp(src, dec, n) == 0);
@@ -244,8 +299,8 @@ int main(void)
     CHECK(b64z_decoded_len("oQkB", 4, &len) == B64Z_E_OFFSET);  /* bad offset is */
     CHECK(b64z_decoded_len("oQkBA", 5, &len) == B64Z_E_OFFSET); /* found at sym[1] */
 
-    /* The trailer: required, checked a symbol at a time, and last. "hello"
-     * is a run of 5, "vaGVsbG8", then "=R/WK". */
+    /* The trailer: required and checked a symbol at a time. "hello" is a
+     * run of 5, "vaGVsbG8", then "=R/WK". */
     CHECK(b64z_decoded_len("=twTO", 5, &len) == B64Z_OK && len == 0);
     CHECK(b64z_decoded_len("", 0, &len) == B64Z_E_TRUNC);
     {
@@ -261,15 +316,53 @@ int main(void)
             CHECK(b64z_decode(s, 13, dec, sizeof dec, &len) == B64Z_E_CHECK &&
                   len == 5 && memcmp(dec, "hello", 5) == 0);
             s[k] = '=';
-            CHECK(b64z_decoded_len(s, 13, &len) == B64Z_E_CHAR);
+            CHECK(b64z_decoded_len(s, 13, &len) == B64Z_E_CHECK);
         }
         memcpy(s, hello, 13);
-        s[13] = 'A';                             /* nothing may follow */
-        CHECK(b64z_decoded_len(s, 14, &len) == B64Z_E_CHAR);
-        s[13] = '=';
-        CHECK(b64z_decoded_len(s, 14, &len) == B64Z_E_CHAR);
+        s[13] = 'A';                 /* what follows is another stream... */
+        CHECK(b64z_decoded_len(s, 14, &len) == B64Z_E_TRUNC);
+        s[13] = '=';                 /* ...so it must end with its trailer */
+        CHECK(b64z_decoded_len(s, 14, &len) == B64Z_E_TRUNC);
         memcpy(s, "vaHVsbG8=R/WK", 13);          /* corrupt data, old trailer */
         CHECK(b64z_decoded_len(s, 13, &len) == B64Z_E_CHECK);
+    }
+
+    /* Joined streams. Separately encoded streams concatenate; finishing
+     * twice adds an empty stream; and writing after _finish starts a
+     * stream whose copies may reach back into the one before, with a
+     * trailer covering its own bytes only. */
+    {
+        char s[64], w[64];
+        size_t sl, wl;
+        struct b64z_encoder e; struct sink k = { (unsigned char *)s, 0, 0, 0, 0 };
+
+        b64z_encode((const uint8_t *)"hello", 5, s, sizeof s, &sl);
+        b64z_encode((const uint8_t *)"world", 5, s + sl, sizeof s - sl, &wl);
+        CHECK(b64z_decode(s, sl + wl, dec, sizeof dec, &len) == B64Z_OK && len == 10 &&
+              memcmp(dec, "helloworld", 10) == 0);
+        CHECK(b64z_decoded_len(s, sl + wl - 1, &len) == B64Z_E_TRUNC);
+        CHECK(b64z_decoded_len(s, sl, &len) == B64Z_OK && len == 5); /* undetectable cut */
+        wl = append(s, sl + wl - 5, "", "helloworld", 10);  /* trailer over both: wrong */
+        CHECK(b64z_decode(s, wl, dec, sizeof dec, &len) == B64Z_E_CHECK && len == 10);
+
+        b64z_encoder_init(&e, sink_chars, &k);
+        b64z_encoder_write(&e, (const uint8_t *)"hello", 5);
+        CHECK(b64z_encoder_finish(&e) == B64Z_OK);
+        CHECK(b64z_encoder_finish(&e) == B64Z_OK);
+        CHECK(k.len == 18 && memcmp(s, "vaGVsbG8=R/WK=twTO", 18) == 0);
+        CHECK(b64z_decode(s, k.len, dec, sizeof dec, &len) == B64Z_OK && len == 5);
+
+        k = (struct sink){ (unsigned char *)s, 0, 0, 0, 0 };
+        b64z_encoder_init(&e, sink_chars, &k);
+        b64z_encoder_write(&e, (const uint8_t *)"abcdefgh", 8);
+        CHECK(b64z_encoder_finish(&e) == B64Z_OK);
+        b64z_encoder_write(&e, (const uint8_t *)"abcdefgh", 8);
+        CHECK(b64z_encoder_finish(&e) == B64Z_OK);
+        b64z_encode((const uint8_t *)"abcdefgh", 8, w, sizeof w, &wl);
+        wl = append(w, wl, "UH", "abcdefgh", 8);   /* copy 8 @8, into the first */
+        CHECK(k.len == wl && memcmp(s, w, wl) == 0);
+        CHECK(b64z_decode(s, k.len, dec, sizeof dec, &len) == B64Z_OK && len == 16 &&
+              memcmp(dec, "abcdefghabcdefgh", 16) == 0);
     }
     {
         struct b64z_decoder d; struct sink s = { dec, 0, 0, 0, 0 };

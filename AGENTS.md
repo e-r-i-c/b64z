@@ -54,7 +54,10 @@ Before pushing:
 - **Chunking never changes output.** The encoder only decides a match at a position
   once it has a full `B64Z_MAX_COPY` bytes of lookahead (or at `finish`). Hash
   positions are indexed lazily, just before each search, for the same reason.
-  The tests compare chunked streaming against one-shot output byte for byte.
+  The tests compare chunked streaming against one-shot output byte for byte, and
+  joined streams (random `finish` points) against the reference encoder and
+  against a second, differently chunked run. Where `finish` is called does
+  change the output, by design: no copy crosses it.
 - **The reference encoder in `test.c` is the spec.** Brute-force output must match
   it byte for byte. If the format changes, change the reference encoder
   independently of the library, don't copy library code into it.
@@ -73,13 +76,18 @@ Before pushing:
 - **Error behaviour:** errors are sticky and the first one wins. After a decoder
   format error, everything decoded before it has already been delivered. A failed
   callback is never called again.
-- **The trailer is mandatory and last.** Every stream, even an empty one, ends with
-  `=` and a 4-symbol CRC-24/OpenPGP of the decoded bytes. The decoder compares it
-  a symbol at a time (`B64Z_E_CHECK`), reports a missing or partial trailer as
-  `B64Z_E_TRUNC` and anything after it as `B64Z_E_CHAR`. Decoded bytes reach the
-  callback before the trailer is checked; the docs say to treat them as unverified
-  until `finish` succeeds. The reference encoder in `test.c` computes the CRC a
-  bit at a time, independently of the library's nibble table.
+- **Every stream ends with a trailer, and streams can be joined.** Each stream,
+  even an empty one, ends with `=` and a 4-symbol CRC-24/OpenPGP of its own
+  decoded bytes. The decoder compares it a symbol at a time (`B64Z_E_CHECK`) and
+  reports input that doesn't end right after a trailer as `B64Z_E_TRUNC`.
+  Whatever follows a trailer is another stream: both sides reset the CRC, and
+  nothing else. The window runs on, so writing after `finish` produces copies
+  reaching into the previous stream, and the decoder's history is never reset.
+  The owner asked for both write-after-`finish` and concatenation. Decoded bytes
+  reach the callback before their trailer is checked; the docs say to treat them
+  as unverified until `finish` succeeds. The reference encoder in `test.c`
+  computes the CRC a bit at a time, independently of the library's nibble table,
+  and models joined streams on its own.
 - **Callback batching:** the encoder delivers up to `B64Z_ENC_OUT` (64) characters
   per call, the decoder up to `B64Z_WINDOW` bytes, flushing when full and at the end
   of every `write`/`finish`. Callbacks must not call back into the coder that
@@ -174,7 +182,8 @@ Before pushing:
 
 - **`experiment/crc24`:** `main`'s format plus a mandatory 5-character trailer:
   `=` and the CRC-24/OpenPGP (RFC 4880) of the decoded bytes in 4 symbols, high
-  first. The owner chose it (option A, mandatory, with a new error code) from
+  first. Streams can be joined: another stream may follow a trailer, with its own
+  CRC but the same window. The owner chose it (option A, mandatory, with a new error code) from
   checksum options measured on `main`, where 80–90% of single-character
   substitutions and 8–24% of truncations decoded to wrong data without error.
   Measured on the same files in one batch: no change in ratio at two decimals;

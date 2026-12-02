@@ -72,7 +72,7 @@ const char *b64z_strerror(int err)
     case B64Z_E_OFFSET: return "copy reaches before the start of the output";
     case B64Z_E_PAD:    return "nonzero padding bits after a literal run";
     case B64Z_E_WRITE:  return "write callback failed";
-    case B64Z_E_CHECK:  return "checksum mismatch, data is corrupt";
+    case B64Z_E_CHECK:  return "checksum mismatch, stream is corrupt";
     }
     return "unknown error";
 }
@@ -315,6 +315,7 @@ int b64z_encoder_finish(struct b64z_encoder *e)
         enc_put(e, MARK);
         for (unsigned k = CRC_SYMS; k-- > 0; )
             enc_put(e, (e->crc >> (6 * k)) & 63);
+        e->crc = CRC_INIT;              /* for a joined stream, if written */
     }
     enc_flush(e);
     return e->err;
@@ -359,13 +360,18 @@ static size_t copy_offset(const struct b64z_decoder *d, unsigned sym1)
 
 static int dec_symbol(struct b64z_decoder *d, unsigned v)
 {
-    if (d->hdr == MARK) {                               /* trailer */
-        /* Every byte is decoded, so the CRC is final: compare it a symbol
-         * at a time, and accept nothing once all 4 have matched. */
-        if (d->need == 0 || v == MARK)
-            return B64Z_E_CHAR;
+    if (d->hdr == MARK && d->need) {                    /* trailer */
+        /* Every byte of this stream is decoded, so its CRC is final:
+         * compare it a symbol at a time. Once it has all matched, start
+         * afresh for a joined stream that may follow. need is then 0 and
+         * hdr still MARK, which is how finish knows the input ended
+         * right after a trailer. */
         d->need--;
-        return v == ((d->crc >> (6 * d->need)) & 63) ? B64Z_OK : B64Z_E_CHECK;
+        if (v != ((d->crc >> (6 * d->need)) & 63))
+            return B64Z_E_CHECK;
+        if (!d->need)
+            d->crc = CRC_INIT;
+        return B64Z_OK;
     }
     if (v == MARK) {                                    /* start of trailer */
         if (d->need)
