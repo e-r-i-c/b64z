@@ -27,7 +27,8 @@ memory cost and report it alongside its gains.
 ```bash
 make            # CLI only
 make check      # tests with the default hash finder and with brute force, under
-                # ASan+UBSan, plus the link-mismatch and CLI checks
+                # ASan+UBSan; four more configurations (config-check, listed
+                # in CONFIGS in the Makefile); the link-mismatch and CLI checks
 make check-32   # all of make check again as a 32-bit (-m32) build
 make check SAN= # without sanitizers, for toolchains that lack their runtime
 ```

@@ -10,13 +10,13 @@
  *     sym[0]   [5:2] = length - 3         (0..9: length 3..12)
  *              [1:0] = (offset - 1) bits 7..6
  *     sym[1]   [5:0] = (offset - 1) bits 5..0   (offset 1..256)
+ *     Copies `length` bytes starting `offset` bytes back in the output.
+ *     offset < length is legal (overlapping copy, i.e. run-length).
  *
  *   Literal run (1 + ceil(8*count/6) symbols), sym[0] = 40..63:
  *     sym[0]   = 39 + count               (count 1..24)
  *     sym[1..] the literal bytes packed MSB-first into 6-bit symbols;
  *              the final symbol is zero-padded in its low bits.
- *     Copies `length` bytes starting `offset` bytes back in the output.
- *     offset < length is legal (overlapping copy, i.e. run-length).
  *
  * Alphabet: RFC 4648 standard "A-Za-z0-9+/", no '=' padding.
  *
@@ -121,10 +121,10 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
  *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring,
  *         checking at most 16 candidates per position (fixed; b64z.c
  *         explains why). The default, N=6 (320 extra bytes), compressed
- *         7-8x faster than brute force through
- *         the CLI, for at most 1 point worse ratio. 8 is about 10% faster for
- *         192 more bytes; 4 compresses about 0.7 points worse; above 8 gains
- *         nothing. README.md has the measurements.
+ *         7-8x faster than brute force through the CLI, for at most 1 point
+ *         worse ratio. 8 is about 10% faster for 192 more bytes; 4
+ *         compresses about 0.7 points worse; above 8 gains nothing.
+ *         README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between
  * finders. Like B64Z_ENC_BUF, must match between library and users. */
 #ifndef B64Z_HASH_BITS

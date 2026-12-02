@@ -46,7 +46,8 @@ static void enc_put(struct b64z_encoder *e, size_t sym)
         enc_flush(e);
 }
 
-/* Emit buf[from..to) as one literal token. Callers keep it <= 32 bytes. */
+/* Emit buf[from..to) as one literal token. Callers keep it to at most
+ * B64Z_MAX_LITERAL bytes. */
 static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
 {
     const uint8_t *p     = e->buf + from;
@@ -218,8 +219,10 @@ int b64z_encoder_write(struct b64z_encoder *e, const uint8_t *src, size_t n)
 
         if (fill == B64Z_ENC_BUF) {
             /* Full, so compress() left cur > ENC_BUF - MAX_COPY >= WINDOW,
-             * lit >= cur - 31 and ins >= cur - MAX_COPY (the last search).
-             * Drop everything older than the window. */
+             * lit >= cur - (MAX_LITERAL - 1) (a full run is emitted at once)
+             * and ins >= cur - MAX_COPY (the last search). Both are within
+             * the window, so dropping everything older than it loses neither
+             * pending literals nor unindexed positions. */
             size_t d = (size_t)e->cur - B64Z_WINDOW;
             memmove(e->buf, e->buf + d, fill - d);
             fill  -= d;

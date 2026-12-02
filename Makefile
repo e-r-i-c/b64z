@@ -18,8 +18,24 @@ test: test.c b64z.c b64z.h
 	$(CC) $(TEST_CFLAGS) $(LDFLAGS) -o $@ test.c b64z.c
 test-brute: test.c b64z.c b64z.h
 	$(CC) $(TEST_CFLAGS) -DB64Z_HASH_BITS=0 $(LDFLAGS) -o $@ test.c b64z.c
-check: test test-brute abi-check cli-check
+check: test test-brute config-check abi-check cli-check
 	./test && ./test-brute
+
+# The tests in configurations the two builds above don't cover, as
+# HASH_BITS,ENC_BUF pairs: the smallest and largest hash tables, and the
+# largest encoder buffer with both finders. (The default ENC_BUF is already
+# the smallest allowed.)
+CONFIGS = 1,268 16,268 6,65535 0,65535
+
+config-check:
+	@for c in $(CONFIGS); do \
+		b=$${c%,*}; e=$${c#*,}; \
+		$(CC) $(TEST_CFLAGS) -DB64Z_HASH_BITS=$$b -DB64Z_ENC_BUF=$$e $(LDFLAGS) \
+			-o test-cfg test.c b64z.c || exit 1; \
+		out=$$(./test-cfg) || { echo "$$out"; \
+			echo "config-check: FAIL with HASH_BITS=$$b ENC_BUF=$$e"; exit 1; }; \
+	done; \
+	echo "config-check: $(words $(CONFIGS)) more configurations passed"
 
 # A caller built with different B64Z_HASH_BITS than the library must not link.
 # Both settings are explicit so user CPPFLAGS cannot make them match.
@@ -53,6 +69,6 @@ check-32:
 	@$(MAKE) check CFLAGS="$(CFLAGS) -m32"; rc=$$?; $(MAKE) -s clean; exit $$rc
 
 clean:
-	rm -f b64z test test-brute abi-bad *.o
+	rm -f b64z test test-brute test-cfg abi-bad *.o
 
-.PHONY: all check check-32 abi-check cli-check clean
+.PHONY: all check check-32 config-check abi-check cli-check clean

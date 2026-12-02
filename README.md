@@ -200,7 +200,9 @@ can't be installed at the same time.
 ## Testing
 
 `make check` runs the tests with the default hash chains and with brute force, under
-AddressSanitizer and UBSan. It covers:
+AddressSanitizer and UBSan, then again in four more configurations: the smallest
+and largest hash tables, and the largest encoder buffer with both finders. The
+tests cover:
 
 - hand-checked encodings and every error code
 - copy offsets at the edge of available history

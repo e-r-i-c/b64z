@@ -10,7 +10,9 @@ static int fails;
 static uint32_t rng = 12345;
 static uint32_t rnd(void) { rng = rng * 1103515245u + 12345u; return rng >> 8; }
 
-/* ---- Reference encoder: the original direct, whole-buffer greedy parser. */
+/* ---- Reference encoder: the format spec as code. A direct, whole-buffer
+ * greedy parser with the format's constants written out, independent of the
+ * library. Brute-force library output must match it byte for byte. */
 static const char AB[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 static size_t ref_lits(char *o, const uint8_t *p, size_t n)
 {
@@ -246,12 +248,13 @@ int main(void)
         CHECK(b64z_decoder_write(&d, enc, len) == B64Z_E_WRITE && s.calls == 1);
     }
 
-    /* Bound is tight for incompressible input. */
-    for (size_t n = 0; n < 200; n++) {
+    /* Bound is tight for incompressible input, up to the window size. The
+     * bytes k * 37 + 11 never repeat within 256, so nothing can be copied. */
+    for (size_t n = 0; n <= B64Z_WINDOW; n++) {
         for (size_t k = 0; k < n; k++) src[k] = (uint8_t)(k * 37 + 11);
         roundtrip(n);
-        CHECK(n > 128 || (b64z_encode(src, n, enc, sizeof enc, &len) == B64Z_OK &&
-                          len == B64Z_MAX_ENCODED_LEN(n)));
+        CHECK(b64z_encode(src, n, enc, sizeof enc, &len) == B64Z_OK &&
+              len == B64Z_MAX_ENCODED_LEN(n));
     }
 
     /* Random, low-entropy, runs, and mixed. */
