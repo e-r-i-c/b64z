@@ -78,9 +78,9 @@ Before pushing:
   invoked them; this is documented in the header.
 - **Hash-chain depth is fixed at 16,** by the owner's decision: speed and
   worst-case performance matter more than the last point of ratio. Checking the
-  whole chain (up to 256 candidates) would equal brute force, about 1 point
-  smaller on binaries, but about 25% slower, with brute-force speed as the worst
-  case. Don't make it configurable or raise it without asking. The reasoning is in
+  whole chain (up to 256 candidates) would equal brute force: 0.2 points smaller
+  on binaries and 1.1 on zero-heavy static libraries, but those compress about
+  twice as slowly, with brute-force speed as the worst case. Don't make it configurable or raise it without asking. The reasoning is in
   the comment above `HASH_DEPTH` in `b64z.c`.
 - **CLI behaviour:** encoded output ends with a newline; decoding skips CR and LF;
   read errors, write errors and format errors are reported separately.
