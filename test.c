@@ -34,6 +34,23 @@ static size_t ref_lits(char *o, const uint8_t *p, size_t n)
     }
     return len;
 }
+/* CRC-24/OpenPGP a bit at a time, the textbook way (RFC 4880 section 6.1). */
+static uint32_t ref_crc(const uint8_t *p, size_t n)
+{
+    uint32_t c = 0xB704CE;
+    while (n--) {
+        c ^= (uint32_t)*p++ << 16;
+        for (int k = 0; k < 8; k++) { c <<= 1; if (c & 0x1000000) c ^= 0x1864CFB; }
+    }
+    return c;
+}
+/* The trailer for data p[0..n): '=' and its CRC in 4 symbols, high first. */
+static size_t ref_trailer(char *o, const uint8_t *p, size_t n)
+{
+    uint32_t c = ref_crc(p, n);
+    o[0] = '='; o[1] = AB[c >> 18]; o[2] = AB[c >> 12 & 63]; o[3] = AB[c >> 6 & 63]; o[4] = AB[c & 63];
+    return 5;
+}
 static size_t ref_encode(const uint8_t *s, size_t n, char *o)
 {
     size_t i = 0, lit = 0, len = 0;
@@ -51,7 +68,8 @@ static size_t ref_encode(const uint8_t *s, size_t n, char *o)
             i += best; lit = i;
         } else i++;
     }
-    return len + ref_lits(o + len, s + lit, n - lit);
+    len += ref_lits(o + len, s + lit, n - lit);
+    return len + ref_trailer(o + len, s, n);
 }
 
 /* ---- Growable-in-place test sink with optional failure injection. */
@@ -70,12 +88,43 @@ static int sink_bytes(void *ctx, const uint8_t *d, size_t n) { return sink_put(c
 static uint8_t src[BIG], dec[BIG];
 static char    enc[B64Z_MAX_ENCODED_LEN(BIG)], ref[B64Z_MAX_ENCODED_LEN(BIG)];
 
+/* Does src[0..n) encode as the tokens tok, then its trailer? */
+static int encodes_as(const void *s, size_t n, const char *tok)
+{
+    char   want[256], got[256];
+    size_t wl = strlen(tok), gl;
+    memcpy(want, tok, wl);
+    wl += ref_trailer(want + wl, s, n);
+    return b64z_encode(s, n, got, sizeof got, &gl) == B64Z_OK &&
+           gl == wl && memcmp(got, want, wl) == 0;
+}
+
+/* Replace the trailer of the stream s[0..sl) with the tokens tok, then the
+ * trailer for want[0..n), the bytes the new stream should decode to.
+ * Returns the new length. */
+static size_t retoken(char *s, size_t sl, const char *tok, const void *want, size_t n)
+{
+    size_t tl = strlen(tok);
+    memcpy(s + sl - 5, tok, tl);
+    sl += tl - 5;
+    return sl + ref_trailer(s + sl, want, n);
+}
+
+/* Do the tokens tok, sealed with a trailer for want[0..n), decode to it? */
+static int decodes_to(const char *tok, const void *want, size_t n)
+{
+    char   s[256] = "=....";
+    size_t sl = retoken(s, 5, tok, want, n), len;
+    return b64z_decode(s, sl, dec, sizeof dec, &len) == B64Z_OK &&
+           len == n && memcmp(dec, want, n) == 0;
+}
+
 static void roundtrip(size_t n)
 {
     size_t elen, dlen, need, rlen = ref_encode(src, n, ref);
 
     /* One-shot. */
-    CHECK(b64z_encode(src, n, NULL, 0, &need) == (n ? B64Z_E_SPACE : B64Z_OK));
+    CHECK(b64z_encode(src, n, NULL, 0, &need) == B64Z_E_SPACE);  /* never empty */
     CHECK(b64z_encode(src, n, enc, sizeof enc, &elen) == B64Z_OK);
     CHECK(elen == need);
     if (!B64Z_HASH_BITS) CHECK(elen == rlen && memcmp(enc, ref, rlen) == 0);
@@ -123,29 +172,25 @@ int main(void)
     CHECK(B64Z_VERSION_NUMBER == B64Z_VERSION_MAJOR * 10000 +
           B64Z_VERSION_MINOR * 100 + B64Z_VERSION_PATCH);
 
-    /* Hand-checked vectors against the spec. */
+    /* The test's own CRC against the CRC-24/OpenPGP check value. */
+    CHECK(ref_crc((const uint8_t *)"123456789", 9) == 0x21CF02);
+
+    /* Hand-checked vectors against the spec, with trailers worked out
+     * separately from both CRC implementations here. */
+    b64z_encode(NULL, 0, out, sizeof out, &len);
+    CHECK(len == 5 && memcmp(out, "=twTO", 5) == 0);     /* just the trailer */
     b64z_encode((const uint8_t *)"A", 1, out, sizeof out, &len);
-    CHECK(len == 2 && memcmp(out, "pB", 2) == 0);        /* byte 0x41: 40 + 1, 1 */
+    CHECK(len == 7 && memcmp(out, "pB=/ob6", 7) == 0);   /* byte 0x41: 40 + 1, 1 */
     b64z_encode((const uint8_t *)"aaaaaaaaaaa", 11, out, sizeof out, &len);
     out[len] = 0;
-    CHECK(strcmp(out, "phcA") == 0);        /* byte 'a', copy 10 @1 (sym[0] 28) */
+    CHECK(strcmp(out, "phcA=dMyJ") == 0);  /* byte 'a', copy 10 @1 (sym[0] 28) */
     if (!B64Z_HASH_BITS) printf("finder: brute force\n");
     else printf("finder: hash chains, %d bits\n", B64Z_HASH_BITS);
-    memset(src, 'a', 20);
-    b64z_encode(src, 20, out, sizeof out, &len);
-    out[len] = 0;
-    CHECK(strcmp(out, "phkAH") == 0);      /* byte, copy 19 @1 (long: 12 + 7) */
     memset(src, 'a', 80);
-    b64z_encode(src, 80, out, sizeof out, &len);
-    out[len] = 0;
-    CHECK(strcmp(out, "phkA/EA") == 0);    /* byte, copy 75 @1, copy 4 @1 */
-    memset(src, 'a', 13);
-    b64z_encode(src, 13, out, sizeof out, &len);
-    out[len] = 0;
-    CHECK(strcmp(out, "phkAA") == 0);      /* byte, copy 12 @1 (long: 12 + 0) */
-    b64z_encode((const uint8_t *)"\xff\x80", 2, out, sizeof out, &len);
-    out[len] = 0;
-    CHECK(strcmp(out, "s/4A") == 0);       /* run of 2: 44, 16 bits + 2 pad */
+    CHECK(encodes_as(src, 20, "phkAH"));   /* byte, copy 19 @1 (long: 12 + 7) */
+    CHECK(encodes_as(src, 80, "phkA/EA")); /* byte, copy 75 @1, copy 4 @1 */
+    CHECK(encodes_as(src, 13, "phkAA"));   /* byte, copy 12 @1 (long: 12 + 0) */
+    CHECK(encodes_as("\xff\x80", 2, "s/4A")); /* run of 2: 44, 16 bits + 2 pad */
 
     /* A single byte with each value of its top 2 bits, i.e. each of the four
      * headers 40..43, both ways. */
@@ -153,23 +198,21 @@ int main(void)
         static const uint8_t byte[4] = { 0x00, 0x41, 0x9f, 0xff };
         static const char *const sym[4] = { "oA", "pB", "qf", "r/" };
         for (int k = 0; k < 4; k++) {
-            uint8_t b;
-            b64z_encode(&byte[k], 1, out, sizeof out, &len);
-            CHECK(len == 2 && memcmp(out, sym[k], 2) == 0);
-            CHECK(b64z_decode(sym[k], 2, &b, 1, &len) == B64Z_OK && len == 1 && b == byte[k]);
+            CHECK(encodes_as(&byte[k], 1, sym[k]));
+            CHECK(decodes_to(sym[k], &byte[k], 1));
         }
     }
     /* The encoder never emits two single-byte tokens in a row (it would use a
      * run), but they are valid and must decode. */
-    CHECK(b64z_decode("pBqfr/", 6, dec, 3, &len) == B64Z_OK && len == 3 &&
-          memcmp(dec, "A\x9f\xff", 3) == 0);
+    CHECK(decodes_to("pBqfr/", "A\x9f\xff", 3));
     memset(src, 0, 64);
     b64z_encode(src, 64, out, sizeof out, &len);
     out[len] = 0;
-    CHECK(strcmp(out, "oAkAz") == 0);      /* byte 0, copy 63 @1 (README) */
+    CHECK(strcmp(out, "oAkAz=NXSc") == 0); /* byte 0, copy 63 @1 (README) */
 
-    /* A sample with long zero runs: 89 chars before long copies, 69 with
-     * them, 66 now with brute force (hash finders may find less). */
+    /* A sample with long zero runs: 89 chars of tokens before long copies,
+     * 69 with them, 66 now with brute force (hash finders may find less),
+     * plus the 5-char trailer. */
     {
         static const uint8_t z[224] = {
             [0x40] = 0x60, [0x44] = 0xe0, [0x48] = 0x02, [0x49] = 0x40,
@@ -182,22 +225,52 @@ int main(void)
         memcpy(src, z, sizeof z);
         roundtrip(sizeof z);
         b64z_encode(src, sizeof z, enc, sizeof enc, &len);
-        if (!B64Z_HASH_BITS) CHECK(len == 66);
+        if (!B64Z_HASH_BITS) CHECK(len == 66 + 5);
     }
 
     /* Error cases, one-shot and split across streaming calls. */
     CHECK(b64z_decoded_len("AA", 2, &len) == B64Z_E_OFFSET);
     CHECK(b64z_decoded_len("o", 1, &len) == B64Z_E_TRUNC);      /* byte, no sym[1] */
-    CHECK(b64z_decode("r/", 2, dec, 1, &len) == B64Z_OK && len == 1 && dec[0] == 0xff);
+    CHECK(decodes_to("r/", "\xff", 1));
     CHECK(b64z_decoded_len("sAA", 3, &len) == B64Z_E_TRUNC);    /* run of 2 needs 3 */
-    CHECK(b64z_decoded_len("sAAA", 4, &len) == B64Z_OK && len == 2);
+    CHECK(decodes_to("sAAA", "\0\0", 2));
     CHECK(b64z_decoded_len("sAAB", 4, &len) == B64Z_E_PAD);
-    CHECK(b64z_decoded_len("o=", 2, &len) == B64Z_E_CHAR);
+    CHECK(b64z_decoded_len("o!", 2, &len) == B64Z_E_CHAR);
+    CHECK(b64z_decoded_len("o=twTO", 6, &len) == B64Z_E_TRUNC); /* '=' mid-token */
     CHECK(b64z_decoded_len("oQA", 3, &len) == B64Z_E_TRUNC);
     CHECK(b64z_decoded_len("oQkA", 4, &len) == B64Z_E_TRUNC);   /* no sym[2] */
-    CHECK(b64z_decoded_len("oQkAA", 5, &len) == B64Z_OK && len == 13);
+    memset(src, 0x10, 13);
+    CHECK(decodes_to("oQkAA", src, 13));
     CHECK(b64z_decoded_len("oQkB", 4, &len) == B64Z_E_OFFSET);  /* bad offset is */
     CHECK(b64z_decoded_len("oQkBA", 5, &len) == B64Z_E_OFFSET); /* found at sym[1] */
+
+    /* The trailer: required, checked a symbol at a time, and last. "hello"
+     * is a run of 5, "vaGVsbG8", then "=R/WK". */
+    CHECK(b64z_decoded_len("=twTO", 5, &len) == B64Z_OK && len == 0);
+    CHECK(b64z_decoded_len("", 0, &len) == B64Z_E_TRUNC);
+    {
+        static const char hello[] = "vaGVsbG8=R/WK";
+        char s[16];
+        CHECK(encodes_as("hello", 5, "vaGVsbG8"));
+        for (size_t n = 0; n < 13; n++)        /* every proper prefix is cut off */
+            CHECK(b64z_decoded_len(hello, n, &len) == B64Z_E_TRUNC);
+        CHECK(b64z_decoded_len(hello, 13, &len) == B64Z_OK && len == 5);
+        for (size_t k = 9; k < 13; k++) {      /* each checksum symbol counts */
+            memcpy(s, hello, 13);
+            s[k] = s[k] == 'A' ? 'B' : 'A';
+            CHECK(b64z_decode(s, 13, dec, sizeof dec, &len) == B64Z_E_CHECK &&
+                  len == 5 && memcmp(dec, "hello", 5) == 0);
+            s[k] = '=';
+            CHECK(b64z_decoded_len(s, 13, &len) == B64Z_E_CHAR);
+        }
+        memcpy(s, hello, 13);
+        s[13] = 'A';                             /* nothing may follow */
+        CHECK(b64z_decoded_len(s, 14, &len) == B64Z_E_CHAR);
+        s[13] = '=';
+        CHECK(b64z_decoded_len(s, 14, &len) == B64Z_E_CHAR);
+        memcpy(s, "vaHVsbG8=R/WK", 13);          /* corrupt data, old trailer */
+        CHECK(b64z_decoded_len(s, 13, &len) == B64Z_E_CHECK);
+    }
     {
         struct b64z_decoder d; struct sink s = { dec, 0, 0, 0, 0 };
         b64z_decoder_init(&d, sink_bytes, &s);
@@ -214,33 +287,36 @@ int main(void)
      * a long copy) with the shortest and longest lengths, 12 and 75. */
     {
         char   s[1200];
-        size_t sl;
+        size_t sl, l2;
         b64z_encode((const uint8_t *)"hello", 5, s, sizeof s, &sl);
-        memcpy(s + sl, "AE", 2);
-        CHECK(b64z_decoded_len(s, sl + 2, &len) == B64Z_OK && len == 8);
-        memcpy(s + sl, "AF", 2);
-        CHECK(b64z_decoded_len(s, sl + 2, &len) == B64Z_E_OFFSET);
+        l2 = retoken(s, sl, "AE", "hellohel", 8);
+        CHECK(b64z_decoded_len(s, l2, &len) == B64Z_OK && len == 8);
+        l2 = retoken(s, sl, "AF", "", 0);
+        CHECK(b64z_decoded_len(s, l2, &len) == B64Z_E_OFFSET);
         for (size_t k = 0; k < 200; k++) src[k] = (uint8_t)(k * 37 + 11);
         b64z_encode(src, 200, s, sizeof s, &sl);
-        memcpy(s + sl, "B/", 2);                      /* len 3, off 128 */
-        CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 203 &&
-              memcmp(dec + 200, src + 72, 3) == 0);
-        memcpy(s + sl, "DH", 2);                      /* len 3, off 200 */
-        CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 203 &&
-              memcmp(dec + 200, src, 3) == 0);
-        memcpy(s + sl, "DI", 2);                      /* len 3, off 201 */
-        CHECK(b64z_decoded_len(s, sl + 2, &len) == B64Z_E_OFFSET);
+        memcpy(src + 200, src + 72, 3);
+        l2 = retoken(s, sl, "B/", src, 203);          /* len 3, off 128 */
+        CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 203 &&
+              memcmp(dec, src, 203) == 0);
+        memcpy(src + 200, src, 3);
+        l2 = retoken(s, sl, "DH", src, 203);          /* len 3, off 200 */
+        CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 203 &&
+              memcmp(dec, src, 203) == 0);
+        l2 = retoken(s, sl, "DI", "", 0);             /* len 3, off 201 */
+        CHECK(b64z_decoded_len(s, l2, &len) == B64Z_E_OFFSET);
         for (size_t k = 0; k < 600; k++) src[k] = (uint8_t)(rnd() >> 3);
         b64z_encode(src, 600, s, sizeof s, &sl);
-        memcpy(s + sl, "D/", 2);                      /* len 3, off 256 */
-        CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_OK && len == 603 &&
-              memcmp(dec + 600, src + 344, 3) == 0);
-        memcpy(s + sl, "n/A", 3);                     /* len 12, off 256 */
-        CHECK(b64z_decode(s, sl + 3, dec, sizeof dec, &len) == B64Z_OK && len == 612 &&
-              memcmp(dec + 600, src + 344, 12) == 0);
-        memcpy(s + sl, "n//", 3);                     /* len 75, off 256 */
-        CHECK(b64z_decode(s, sl + 3, dec, sizeof dec, &len) == B64Z_OK && len == 675 &&
-              memcmp(dec + 600, src + 344, 75) == 0);
+        memcpy(src + 600, src + 344, 75);
+        l2 = retoken(s, sl, "D/", src, 603);          /* len 3, off 256 */
+        CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 603 &&
+              memcmp(dec, src, 603) == 0);
+        l2 = retoken(s, sl, "n/A", src, 612);         /* len 12, off 256 */
+        CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 612 &&
+              memcmp(dec, src, 612) == 0);
+        l2 = retoken(s, sl, "n//", src, 675);         /* len 75, off 256 */
+        CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 675 &&
+              memcmp(dec, src, 675) == 0);
     }
 
     /* Encoder batches output: every callback gets a full 64 chars, except
@@ -263,7 +339,7 @@ int main(void)
 
     /* The size function saturates instead of wrapping. */
     {
-        size_t edge = (SIZE_MAX - 29) / 29 * 21 + 20;   /* largest n not saturated */
+        size_t edge = (SIZE_MAX - 33) / 29 * 21 + 20;   /* largest n not saturated */
         CHECK(b64z_max_encoded_len(edge) == B64Z_MAX_ENCODED_LEN(edge));
         CHECK(b64z_max_encoded_len(edge) > edge);
         CHECK(b64z_max_encoded_len(edge + 1) == SIZE_MAX);
@@ -273,8 +349,8 @@ int main(void)
     /* Every error code has its own message. */
     {
         const int codes[] = { B64Z_OK, B64Z_E_SPACE, B64Z_E_CHAR, B64Z_E_TRUNC,
-                              B64Z_E_OFFSET, B64Z_E_PAD, B64Z_E_WRITE };
-        for (size_t a = 0; a < 7; a++) {
+                              B64Z_E_OFFSET, B64Z_E_PAD, B64Z_E_WRITE, B64Z_E_CHECK };
+        for (size_t a = 0; a < sizeof codes / sizeof *codes; a++) {
             CHECK(strcmp(b64z_strerror(codes[a]), "unknown error") != 0);
             for (size_t b = 0; b < a; b++)
                 CHECK(strcmp(b64z_strerror(codes[a]), b64z_strerror(codes[b])) != 0);
@@ -290,12 +366,12 @@ int main(void)
         struct b64z_decoder d; struct sink k = { dec, 0, 0, 0, 0 };
 
         b64z_encode((const uint8_t *)"hello", 5, s, sizeof s, &sl);
-        memcpy(s + sl, "AF", 2);                       /* copy, offset 6: bad */
+        sl = retoken(s, sl, "AF", "", 0);              /* copy, offset 6: bad */
         b64z_decoder_init(&d, sink_bytes, &k);
-        CHECK(b64z_decoder_write(&d, s, sl + 2) == B64Z_E_OFFSET);
+        CHECK(b64z_decoder_write(&d, s, sl) == B64Z_E_OFFSET);
         CHECK(k.len == 5 && memcmp(dec, "hello", 5) == 0);
         memset(dec, 0, 8);
-        CHECK(b64z_decode(s, sl + 2, dec, sizeof dec, &len) == B64Z_E_OFFSET);
+        CHECK(b64z_decode(s, sl, dec, sizeof dec, &len) == B64Z_E_OFFSET);
         CHECK(len == 5 && memcmp(dec, "hello", 5) == 0);
 
         /* Bad character inside a 10-byte literal, after 4 payload symbols
@@ -340,12 +416,32 @@ int main(void)
     for (size_t k = 0; k < BIG; k++) src[k] = (uint8_t)(rnd() % 7 ? src[k > 200 ? k - 1 - rnd() % 200 : 0] : rnd());
     roundtrip(BIG);
 
-    /* Decoder must not crash on garbage. */
+    /* Decoder must not crash on garbage, with an occasional '='. */
     for (int t = 0; t < 200000; t++) {
         char junk[40];
         size_t n = rnd() % sizeof junk;
-        for (size_t k = 0; k < n; k++) junk[k] = AB[rnd() % 64];
+        for (size_t k = 0; k < n; k++) junk[k] = rnd() % 16 ? AB[rnd() % 64] : '=';
         b64z_decode(junk, n, dec, rnd() % 400, &len);
+    }
+
+    /* Corrupted streams: one character changed to another symbol. Whenever
+     * the decoder accepts the result, its output must be the original (a
+     * changed copy offset can point at identical bytes). The CRC lets a
+     * wrong output through with probability about 2^-24 per stream. */
+    {
+        int undetected = 0;
+        for (int t = 0; t < 20000; t++) {
+            size_t n = rnd() % 400, alpha = 1 + rnd() % 256, el, k;
+            for (size_t j = 0; j < n; j++) src[j] = (uint8_t)(rnd() % alpha);
+            b64z_encode(src, n, enc, sizeof enc, &el);
+            k = rnd() % el;
+            char old = enc[k];
+            do enc[k] = AB[rnd() % 64]; while (enc[k] == old);
+            if (b64z_decode(enc, el, dec, sizeof dec, &len) == B64Z_OK &&
+                (len != n || memcmp(dec, src, n) != 0))
+                undetected++;
+        }
+        CHECK(undetected == 0);
     }
 
     printf(fails ? "%d failures\n" : "all tests passed\n", fails);

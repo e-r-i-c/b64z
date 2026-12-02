@@ -7,8 +7,9 @@ undecided.
 ## What this is
 
 b64z is a small LZ77 compressor in C99 whose output uses only base64 characters,
-one 6-bit symbol per character. The owner's priorities, in order: **memory use**,
-then **clean, simple code**, then speed and compression ratio. Measure any change's
+one 6-bit symbol per character, and ends with a CRC-24 trailer. The owner's
+priorities, in order: **memory use**, then **clean, simple code**, then speed and
+compression ratio. Measure any change's
 memory cost and report it alongside its gains.
 
 ## Layout
@@ -72,6 +73,13 @@ Before pushing:
 - **Error behaviour:** errors are sticky and the first one wins. After a decoder
   format error, everything decoded before it has already been delivered. A failed
   callback is never called again.
+- **The trailer is mandatory and last.** Every stream, even an empty one, ends with
+  `=` and a 4-symbol CRC-24/OpenPGP of the decoded bytes. The decoder compares it
+  a symbol at a time (`B64Z_E_CHECK`), reports a missing or partial trailer as
+  `B64Z_E_TRUNC` and anything after it as `B64Z_E_CHAR`. Decoded bytes reach the
+  callback before the trailer is checked; the docs say to treat them as unverified
+  until `finish` succeeds. The reference encoder in `test.c` computes the CRC a
+  bit at a time, independently of the library's nibble table.
 - **Callback batching:** the encoder delivers up to `B64Z_ENC_OUT` (64) characters
   per call, the decoder up to `B64Z_WINDOW` bytes, flushing when full and at the end
   of every `write`/`finish`. Callbacks must not call back into the coder that
@@ -142,7 +150,8 @@ Before pushing:
   through the 32-bit CLI (`-c | -d`) and compares input and output checksums. The
   data alternates 1–8 random bytes (values 0–15) with copies of 3–75 bytes from
   1–256 back, so copies and long copies occur everywhere, including across the
-  4 GiB mark. Last run on commit `94c0c26`: identical, 70 s.
+  4 GiB mark. Last run with the CRC-24 trailer, on `experiment/crc24`: identical,
+  82 s (70 s on `main`'s commit `94c0c26`, before the trailer).
   Re-run it after any change to the format or the decoder's counters.
 
 ## Environment quirks seen in this container
@@ -163,6 +172,20 @@ Before pushing:
 
 ## Format history
 
+- **`experiment/crc24`:** `main`'s format plus a mandatory 5-character trailer:
+  `=` and the CRC-24/OpenPGP (RFC 4880) of the decoded bytes in 4 symbols, high
+  first. The owner chose it (option A, mandatory, with a new error code) from
+  checksum options measured on `main`, where 80–90% of single-character
+  substitutions and 8–24% of truncations decoded to wrong data without error.
+  Measured on the same files in one batch: no change in ratio at two decimals;
+  encoder state +8 B at the default (744 → 752), none for brute force; decoder
+  state unchanged (288, the field fits in padding); on 32-bit, encoder 736 → 740
+  and decoder 276 → 280; code +387 B at `-Os`;
+  stack +16 B for each one-shot call. Decompression 156 → 132 MB/s (−16%), the
+  default encoder under 10% slower, `ENC_BUF=1024` about 30% slower (0.29 → 0.38 s
+  on binaries). Undetected corruption: 0 of 240,000 substitutions and 240,000
+  truncations. The CRC runs a nibble at a time through a 16-entry table (64 B of
+  constants, about 220 MB/s alone); a 1 KB byte table was not tried, for memory.
 - **`main`:** single literal bytes, literal runs of 2–21 bytes, and copies of
   3–75 bytes up to 256 back. First symbols 0–39 start copies (`sym[0]` bits 5–2 =
   length code L, bits 1–0 = the top 2 offset bits): L 0–8 is length 3–11 in 2
@@ -201,8 +224,13 @@ Before pushing:
   128 B more decoder and 56 B more default encoder state, and compressed about 25%
   slower.
 - **No two of these formats are compatible.** Streams carry no version, so a
-  decoder of one format misreads another's streams (see open decision 1).
-- **`main` is the only branch.** The owner had both experiment branches deleted:
+  decoder of one format misreads another's streams (see open decision 1). The
+  trailer makes this safer in one direction: a stream from an earlier format has
+  no `=`, so a trailer decoder ends it with `B64Z_E_TRUNC` (after delivering
+  whatever it decoded), instead of accepting it.
+- **Branches:** `main` and `experiment/crc24`, which is unmerged; the owner
+  decides whether it goes in. The owner had both earlier experiment branches
+  deleted:
   - `experiment/offset-256`, where the 256-back format was developed. It was merged
     into `main` by fast-forward, so nothing was lost.
   - `experiment/literal-codes`, never merged; its last commit was `3304170`. It held a

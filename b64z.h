@@ -3,8 +3,8 @@
  * b64z - a tiny LZ77 compressor (snappy-like) whose output is a string of
  * base64-alphabet characters. Each character carries one 6-bit symbol.
  *
- * Stream = sequence of tokens, no header, no terminator. sym[0] of each
- * token says which kind it is:
+ * Stream = a sequence of tokens, then a mandatory trailer. No header.
+ * sym[0] of each token says which kind it is:
  *
  *   Copy (2 or 3 symbols), sym[0] = 0..39:
  *     sym[0]   [5:2] = length code L      (0..9)
@@ -24,7 +24,14 @@
  *     sym[1..] the literal bytes packed MSB-first into 6-bit symbols;
  *              the final symbol is zero-padded in its low bits.
  *
- * Alphabet: RFC 4648 standard "A-Za-z0-9+/", no '=' padding.
+ *   Trailer (5 chars), after the last token, ending the stream:
+ *     '=', then the CRC-24 of all decoded bytes, 4 symbols, most
+ *     significant first. CRC-24/OpenPGP (RFC 4880): polynomial 0x864CFB,
+ *     initial value 0xB704CE, MSB-first, no final xor. An empty input
+ *     encodes as just the trailer, "=twTO".
+ *
+ * Alphabet: RFC 4648 standard "A-Za-z0-9+/". '=' appears only once, at
+ * the start of the trailer; it is not base64 padding.
  *
  * The library never allocates. All state lives in caller-owned structs and
  * buffers. The one-shot functions are wrappers around the streaming API.
@@ -48,11 +55,12 @@
 enum {
     B64Z_OK       =  0,
     B64Z_E_SPACE  = -1, /* dst too small; *out_len holds the size needed  */
-    B64Z_E_CHAR   = -2, /* character outside the alphabet                 */
-    B64Z_E_TRUNC  = -3, /* stream ends in the middle of a token           */
+    B64Z_E_CHAR   = -2, /* invalid character, or one after the trailer    */
+    B64Z_E_TRUNC  = -3, /* stream ends mid-token or before its trailer    */
     B64Z_E_OFFSET = -4, /* copy reaches back before the start of output   */
     B64Z_E_PAD    = -5, /* nonzero padding bits after a literal run       */
-    B64Z_E_WRITE  = -6  /* the write callback reported failure            */
+    B64Z_E_WRITE  = -6, /* the write callback reported failure            */
+    B64Z_E_CHECK  = -7  /* checksum mismatch: the stream is corrupt       */
 };
 
 #define B64Z_MAX_LITERAL 21
@@ -61,10 +69,12 @@ enum {
 #define B64Z_MAX_COPY    75
 #define B64Z_WINDOW     256
 #define B64Z_COPY_CODES  40   /* sym[0] values below this start a copy */
+#define B64Z_TRAILER_LEN  5   /* '=' and 4 checksum symbols            */
 
 /* Worst-case encoded length (all literals) for n input bytes: 29 symbols per
  * full 21-byte run, plus 2 for one leftover byte, or a header and ceil(8r/6)
- * symbols for a partial run of r >= 2. Not NUL-terminated.
+ * symbols for a partial run of r >= 2, plus the 5-char trailer. Not
+ * NUL-terminated.
  *
  * The macro is a constant expression, for sizing static arrays, but it
  * EVALUATES n MORE THAN ONCE, so never pass it anything with side effects,
@@ -72,12 +82,12 @@ enum {
  * function: it evaluates n once and returns SIZE_MAX instead of wrapping. */
 #define B64Z_MAX_ENCODED_LEN(n) \
     ((n) / 21 * 29 + ((n) % 21 == 1 ? 2 : \
-                      (n) % 21 ? 1 + (4 * ((n) % 21) + 2) / 3 : 0))
+                      (n) % 21 ? 1 + (4 * ((n) % 21) + 2) / 3 : 0) + 5)
 
 static inline size_t b64z_max_encoded_len(size_t n)
 {
-    /* The partial-run term adds at most 28, so this bound leaves room. */
-    if (n / 21 > (SIZE_MAX - 29) / 29)
+    /* The partial run and trailer add at most 28 + 5, so this leaves room. */
+    if (n / 21 > (SIZE_MAX - 33) / 29)
         return SIZE_MAX;
     return B64Z_MAX_ENCODED_LEN(n);
 }
@@ -96,7 +106,8 @@ int b64z_encode(const uint8_t *src, size_t n,
 /* Decompress src[0..n) into dst (cap bytes). *out_len always receives the
  * number of bytes decoded: the full length on B64Z_OK and B64Z_E_SPACE, or,
  * on a format error, how many bytes decoded before the bad character (the
- * first cap of them are in dst). */
+ * first cap of them are in dst). On B64Z_E_CHECK, that is every byte, and
+ * at least one of them is wrong. */
 int b64z_decode(const char *src, size_t n,
                 uint8_t *dst, size_t cap, size_t *out_len);
 
@@ -134,14 +145,14 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 
 /* Encoder match finder. Default 6.
  *   0     brute force: checks all 256 offsets. The smallest encoder (424
- *         bytes of state instead of 744), but only about 8 MB/s through
+ *         bytes of state instead of 752), but only about 8 MB/s through
  *         the CLI.
  *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring,
  *         checking at most 16 candidates per position (fixed; b64z.c
  *         explains why). The default, N=6 (320 extra bytes), compressed
  *         5-6x faster than brute force through the CLI, for 0.2 points
  *         worse ratio on binaries and 1.1 on zero-heavy static libraries.
- *         8 is about 10% faster for 192 more bytes; 4 compresses about 0.6
+ *         8 is 5-10% faster for 192 more bytes; 4 compresses about 0.6
  *         points worse; above 8 gains under 0.1 point.
  *         README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between
@@ -176,6 +187,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 struct b64z_encoder {
     b64z_enc_write_fn write;
     void         *ctx;
+    uint32_t      crc;    /* CRC-24 of the input so far                */
     uint16_t      fill;   /* bytes held in buf                         */
     uint16_t      cur;    /* next byte to encode                       */
     uint16_t      lit;    /* start of the pending literal run          */
@@ -196,10 +208,12 @@ struct b64z_encoder {
 struct b64z_decoder {
     b64z_dec_write_fn write;
     void         *ctx;
+    uint32_t      crc;     /* CRC-24 of the output so far              */
     uint16_t      acc;     /* literal bits, or a long copy's sym[1]    */
     uint8_t       bits;    /* bits held in acc                         */
     uint8_t       need;    /* symbols left in current token; 0 = header */
-    uint8_t       hdr;     /* header symbol of current token           */
+    uint8_t       hdr;     /* header symbol of current token, 64 in
+                              the trailer                              */
     int8_t        err;
     uint16_t      wi;      /* ring write index, 0..WINDOW-1            */
     uint16_t      fl;      /* first ring byte not yet handed to write  */
@@ -217,13 +231,18 @@ struct b64z_decoder {
  * decoded before the error was detected. For B64Z_E_PAD that includes the
  * final byte of the bad literal run: its bits are all valid, only the
  * unused padding bits are not. After B64Z_E_WRITE, the failed callback is
- * never called again. */
+ * never called again.
+ *
+ * The decoder hands bytes to the callback as they decode, before the
+ * trailer can be checked: treat them as unverified until
+ * b64z_decoder_finish returns B64Z_OK. Anything after the trailer is
+ * B64Z_E_CHAR. */
 void b64z_encoder_init(struct b64z_encoder *e, b64z_enc_write_fn write, void *ctx);
 int  b64z_encoder_write(struct b64z_encoder *e, const uint8_t *src, size_t n);
 int  b64z_encoder_finish(struct b64z_encoder *e);
 
 void b64z_decoder_init(struct b64z_decoder *d, b64z_dec_write_fn write, void *ctx);
 int  b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n);
-int  b64z_decoder_finish(struct b64z_decoder *d);  /* checks for a cut-off token */
+int  b64z_decoder_finish(struct b64z_decoder *d);  /* checks the trailer arrived */
 
 #endif

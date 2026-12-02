@@ -5,10 +5,13 @@ character is from the base64 alphabet. Written in C99, tuned for small memory us
 and simple code rather than speed or compression ratio.
 
 - No heap allocation. All state lives in caller-owned structs.
-- Streaming encoder (744 bytes of state) and decoder (288 bytes), or one-shot calls.
+- Streaming encoder (752 bytes of state) and decoder (288 bytes), or one-shot calls.
   Streams can be any length, including over 4 GiB on 32-bit targets.
-- Output can go anywhere base64 can: JSON, logs, email, URLs (after escaping `+` and `/`).
-- About 3.4 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
+- Output can go anywhere base64 can: JSON, logs, email, URLs (after escaping `+`, `/`
+  and the one `=`).
+- Every stream ends with a CRC-24 of its data, so the decoder detects corruption and
+  truncation.
+- About 3.7 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
   `b64z.h` to your project.
 
 ## Building
@@ -34,7 +37,9 @@ The flags the code needs (`-std=c99` and the warnings) are always applied; your
 The CLI streams in fixed memory. Encoded output ends with a newline, and decoding
 skips CR and LF, so line-wrapped input works. Read errors, write errors and bad input
 are reported separately, with exit status 1. On bad input, everything decoded before
-the error has already been written.
+the error has already been written. A checksum mismatch is found only at the end,
+so by then all the output has been written, and some of it is wrong: decode to a
+temporary file and keep it only if `b64z -d` succeeds.
 
 ## Library API
 
@@ -44,6 +49,7 @@ the error has already been written.
 `_PATCH`, and `B64Z_VERSION_NUMBER` (major × 10000 + minor × 100 + patch) for
 `#if` tests. b64z is pre-1.0: any release may change the API or the stream format,
 and streams carry no version marker, so encode and decode with the same version.
+(Streams from builds before the checksum trailer are rejected, since they lack it.)
 
 ### One-shot
 
@@ -62,7 +68,8 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
 
 - On `B64Z_E_SPACE` the length out-parameter holds the size needed, so
   `b64z_encode(src, n, NULL, 0, &len)` measures without writing. On a format error,
-  `b64z_decode` reports how many bytes decoded before it.
+  `b64z_decode` reports how many bytes decoded before it. On `B64Z_E_CHECK`, that is
+  all of them, and they can't be trusted.
 - `b64z_decoded_len()` validates a stream and reports its length without a buffer,
   but it is a full decode. Don't call it just to size a buffer.
 - `B64Z_MAX_ENCODED_LEN(n)` is a constant expression for sizing static arrays. It
@@ -85,7 +92,7 @@ b64z_encoder_finish(&e);
 ```
 
 The decoder works the same way: `b64z_decoder_init`, `b64z_decoder_write`, then
-`b64z_decoder_finish`, which reports a token cut off by the end of input. The
+`b64z_decoder_finish`, which reports a stream that ends before its trailer. The
 encoder's callback (`b64z_enc_write_fn`) receives up to 64 characters per call, and
 the decoder's (`b64z_dec_write_fn`) up to 256 bytes. Both are called when their
 buffer fills and at the end of each `write` or `finish`.
@@ -94,6 +101,8 @@ buffer fills and at the end of each `write` or `finish`.
 - Errors are sticky, and the first one is reported. After a format error, the
   callback has already received everything decoded before it. A callback that has
   failed is never called again.
+- The decoder passes bytes on as it decodes them, before it can check the trailer.
+  Treat them as unverified until `b64z_decoder_finish` returns `B64Z_OK`.
 - The callback's `data` pointer is valid only during the call. A callback must not
   call back into the coder that invoked it; passing data to a different coder is fine.
 - To reuse a struct, call its `init` function again.
@@ -104,19 +113,21 @@ buffer fills and at the end of each `write` or `finish`.
 |---|---|
 | `B64Z_OK` (0) | Success |
 | `B64Z_E_SPACE` | Destination too small; the length out-parameter holds the size needed |
-| `B64Z_E_CHAR` | Character outside the base64 alphabet |
-| `B64Z_E_TRUNC` | Input ends in the middle of a token |
+| `B64Z_E_CHAR` | Character outside the base64 alphabet, or anything after the trailer |
+| `B64Z_E_TRUNC` | Input ends in the middle of a token or before the trailer is complete |
 | `B64Z_E_OFFSET` | A copy points before the start of the output |
 | `B64Z_E_PAD` | Nonzero padding bits after a literal run |
 | `B64Z_E_WRITE` | The write callback returned nonzero |
+| `B64Z_E_CHECK` | The trailer's checksum doesn't match the decoded data |
 
 `b64z_strerror(code)` returns a short description, never `NULL`.
 
 ## Format
 
-A stream is a sequence of tokens, with no header or terminator. Each character is
-one 6-bit symbol in the RFC 4648 alphabet `A–Z a–z 0–9 + /`, without `=` padding. The
-first symbol, `sym[0]`, gives the token type.
+A stream is a sequence of tokens, then a 5-character trailer. There is no header.
+Each token character is one 6-bit symbol in the RFC 4648 alphabet `A–Z a–z 0–9 + /`.
+`=` appears once, to start the trailer; it is not base64 padding. The first symbol
+of a token, `sym[0]`, gives its type.
 
 **Copy:** 2 or 3 symbols, `sym[0]` = 0–39
 
@@ -143,12 +154,30 @@ sym[1..] the bytes, packed most significant bit first into 6-bit symbols;
          the last symbol is zero-padded in its low bits
 ```
 
+**Trailer:** 5 characters, after the last token
+
+```
+'='      starts the trailer
+sym[0..3] CRC-24 of all the decoded bytes, most significant 6 bits first
+```
+
+The CRC is CRC-24/OpenPGP from RFC 4880: polynomial `0x864CFB`, initial value
+`0xB704CE`, most significant bit first, no final xor. Its check value, for the
+bytes `123456789`, is `0x21CF02`. Nothing may follow the trailer.
+
 A copy repeats `length` bytes from `offset` bytes back in the output. It may
-overlap itself, so `aaaaaaaaaaa` encodes as `phcA`: a literal byte and one 10-byte
-copy at offset 1, and 64 zero bytes encode as `oAkAz`: a literal byte and one
-63-byte copy. Padding bits must be zero, so every token sequence has exactly one
+overlap itself, so `aaaaaaaaaaa` encodes as `phcA=dMyJ`: a literal byte, one 10-byte
+copy at offset 1, and the trailer. 64 zero bytes encode as `oAkAz=NXSc`: a literal
+byte, one 63-byte copy and the trailer, and empty input as just the trailer,
+`=twTO`. Padding bits must be zero, so every token sequence has exactly one
 encoding. Incompressible data costs 29 characters per 21 bytes, 3.6% more than plain
-base64.
+base64, plus the 5-character trailer.
+
+A corrupted stream that still parses passes the checksum by chance about once in
+17 million (2⁻²⁴). Measured on 100-byte to 10 KB pieces of the text and binaries
+below, 240,000 single-character substitutions and 240,000 truncations were all
+rejected. Without the trailer, the decoder accepted 80–90% of those substitutions
+and 8–24% of those truncations, returning wrong data.
 
 ## Compile-time options
 
@@ -169,18 +198,23 @@ The library never touches the heap. Figures below are for x86-64 at `-O2`:
 
 | Build | Encoder state | Text | Binaries |
 |---|---|---|---|
-| `HASH_BITS=0`, brute force | 424 B | 44.64%, 1.18 s | 54.09%, 2.29 s |
-| `HASH_BITS=4` | 696 B | 45.27%, 0.24 s | 54.90%, 0.58 s |
-| `HASH_BITS=6` (default) | 744 B | 44.65%, 0.19 s | 54.31%, 0.46 s |
-| `HASH_BITS=8` | 936 B | 44.64%, 0.17 s | 54.26%, 0.42 s |
-| `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 44.64%, 0.12 s | 54.26%, 0.29 s |
+| `HASH_BITS=0`, brute force | 424 B | 44.64%, 1.20 s | 54.09%, 2.42 s |
+| `HASH_BITS=4` | 704 B | 45.27%, 0.26 s | 54.90%, 0.58 s |
+| `HASH_BITS=6` (default) | 752 B | 44.65%, 0.20 s | 54.31%, 0.46 s |
+| `HASH_BITS=8` | 944 B | 44.64%, 0.19 s | 54.26%, 0.43 s |
+| `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 44.64%, 0.15 s | 54.26%, 0.38 s |
 
 The decoder is the same in every build: 288 B of state. Sizes are percentages of
 plain base64 when compressing 10 MB of text (licences and C headers) and 20 MB of
 binaries from `/bin` through the CLI; lower is better. Times are the best of seven
-runs, which vary by about 15%. Decompression runs at about 170 MB/s.
+runs, which vary by about 15%. Decompression runs at about 130 MB/s.
 
-- Use `8` for about 10% more speed, `0` for the smallest encoder, and
+The checksum costs 8 bytes of encoder state (none for brute force or
+`ENC_BUF=1024`, where it fits in padding) and none for the decoder, plus about
+390 bytes of code. Computing it slows decompression by about 16% and the default
+encoder by under 10%, but the fastest build, `ENC_BUF=1024`, by about 30%.
+
+- Use `8` for 5–10% more speed, `0` for the smallest encoder, and
   `ENC_BUF=1024` for speed. Tables above 8 bits gain under 0.1 point.
 - Brute force's speed also depends on how the compiler lays out its search loop:
   alignment flags alone have moved it by up to 60%. The hash builds don't show
@@ -190,8 +224,8 @@ runs, which vary by about 15%. Decompression runs at about 170 MB/s.
   input slow the encoder toward brute-force speed. The gap is widest on data with
   long zero runs: on 10 MB of static libraries (`.a` files), the default gives
   49.80% and brute force 48.69%.
-- Stack: `b64z_encode` uses 1,056 B with the default settings, because it holds an
-  encoder struct. `b64z_decode` uses 432 B. Streaming calls use at most 240 B, plus
+- Stack: `b64z_encode` uses 1,072 B with the default settings, because it holds an
+  encoder struct. `b64z_decode` uses 448 B. Streaming calls use at most 240 B, plus
   your callback's stack. For the tightest budget, stream with the structs in static
   memory.
 
@@ -226,7 +260,9 @@ AddressSanitizer and UBSan, then again in four more configurations: the smallest
 and largest hash tables, and the largest encoder buffer with both finders. The
 tests cover:
 
-- hand-checked encodings and every error code
+- hand-checked encodings, trailers and every error code
+- the trailer: required, checked symbol by symbol, and nothing allowed after it
+- 20,000 streams with one character changed, none of which may decode to wrong data
 - copy offsets at the edge of available history
 - callback batching and failure
 - worst-case sizes
@@ -241,8 +277,8 @@ trip and error reporting.
 ## Limitations
 
 - The decoder assumes ASCII.
-- There is no checksum or length header. A corrupted stream either fails to decode
-  or decodes to wrong bytes.
+- There is no length header, and the checksum is checked only at the end of the
+  stream, so a streaming decoder passes on corrupt bytes before it can report them.
 
 ## License
 

@@ -3,11 +3,14 @@
 #include <string.h>
 
 /* The sym[0] code space, in order: copies 0..39, single literal bytes
- * 40..43, literal runs 44..63. */
+ * 40..43, literal runs 44..63. MARK, outside it, stands for the '=' that
+ * starts the trailer. */
 enum {
     LONG_CODE = B64Z_LONG_COPY - B64Z_MIN_COPY, /* copy length code with sym[2] */
     BYTE_CODE = B64Z_COPY_CODES,                /* + the byte's top 2 bits     */
-    RUN_CODE  = BYTE_CODE + 4                   /* + count - 2                 */
+    RUN_CODE  = BYTE_CODE + 4,                  /* + count - 2                 */
+    MARK      = 64,                             /* '='                         */
+    CRC_SYMS  = B64Z_TRAILER_LEN - 1            /* checksum symbols            */
 };
 
 /* The format's constants must fill the 64 codes exactly and agree with
@@ -18,12 +21,15 @@ CHECK_FORMAT(copy_codes,  (LONG_CODE + 1) * 4 == B64Z_COPY_CODES);
 CHECK_FORMAT(long_copy,   B64Z_LONG_COPY + 63 == B64Z_MAX_COPY);
 CHECK_FORMAT(run_codes,   RUN_CODE - 2 + B64Z_MAX_LITERAL == 63);
 CHECK_FORMAT(bound_run,   B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) ==
-                          1 + (4 * B64Z_MAX_LITERAL + 2) / 3);
+                          1 + (4 * B64Z_MAX_LITERAL + 2) / 3 + B64Z_TRAILER_LEN);
 CHECK_FORMAT(bound_extra, B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL + 1) ==
                           B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) + 2);
+CHECK_FORMAT(bound_empty, B64Z_MAX_ENCODED_LEN(0) == B64Z_TRAILER_LEN);
+CHECK_FORMAT(crc_syms,    CRC_SYMS * 6 == 24);
 
+/* The 64 symbols, then the trailer mark at index MARK. */
 static const char ALPHABET[] =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
 
 /* Reverse of ALPHABET without a 256-byte table. Assumes ASCII. */
 static int sym_value(char c)
@@ -33,7 +39,27 @@ static int sym_value(char c)
     if (c >= '0' && c <= '9') return c - '0' + 52;
     if (c == '+') return 62;
     if (c == '/') return 63;
+    if (c == '=') return MARK;
     return -1;
+}
+
+/* CRC-24/OpenPGP (RFC 4880 section 6.1): polynomial 0x864CFB, initial value
+ * 0xB704CE, MSB-first, no final xor. A nibble at a time, through a 16-entry
+ * table of 64 bytes instead of the usual 1 KB one. CRC_TAB[i] is what
+ * shifting nibble i out of the top of the register feeds back into it. */
+enum { CRC_INIT = 0xB704CE };
+
+static const uint32_t CRC_TAB[16] = {
+    0x000000, 0x864CFB, 0x8AD50D, 0x0C99F6, 0x93E6E1, 0x15AA1A, 0x1933EC, 0x9F7F17,
+    0xA18139, 0x27CDC2, 0x2B5434, 0xAD18CF, 0x3267D8, 0xB42B23, 0xB8B2D5, 0x3EFE2E
+};
+
+static uint32_t crc24(uint32_t crc, uint8_t b)
+{
+    crc ^= (uint32_t)b << 16;
+    crc  = ((crc << 4) & 0xFFFFFF) ^ CRC_TAB[crc >> 20];
+    crc  = ((crc << 4) & 0xFFFFFF) ^ CRC_TAB[crc >> 20];
+    return crc;
 }
 
 const char *b64z_strerror(int err)
@@ -42,10 +68,11 @@ const char *b64z_strerror(int err)
     case B64Z_OK:       return "success";
     case B64Z_E_SPACE:  return "destination buffer too small";
     case B64Z_E_CHAR:   return "invalid character in input";
-    case B64Z_E_TRUNC:  return "input ends in the middle of a token";
+    case B64Z_E_TRUNC:  return "input ends before the end of the stream";
     case B64Z_E_OFFSET: return "copy reaches before the start of the output";
     case B64Z_E_PAD:    return "nonzero padding bits after a literal run";
     case B64Z_E_WRITE:  return "write callback failed";
+    case B64Z_E_CHECK:  return "checksum mismatch, data is corrupt";
     }
     return "unknown error";
 }
@@ -242,7 +269,7 @@ static void compress(struct b64z_encoder *e, int final)
 
 void b64z_encoder_init(struct b64z_encoder *e, b64z_enc_write_fn write, void *ctx)
 {
-    *e = (struct b64z_encoder){ .write = write, .ctx = ctx };
+    *e = (struct b64z_encoder){ .write = write, .ctx = ctx, .crc = CRC_INIT };
 }
 
 int b64z_encoder_write(struct b64z_encoder *e, const uint8_t *src, size_t n)
@@ -270,6 +297,8 @@ int b64z_encoder_write(struct b64z_encoder *e, const uint8_t *src, size_t n)
         if (k > n)
             k = n;
         memcpy(e->buf + fill, src, k);
+        for (size_t j = 0; j < k; j++)
+            e->crc = crc24(e->crc, src[j]);
         e->fill = (uint16_t)(fill + k);
         src    += k;
         n      -= k;
@@ -281,8 +310,12 @@ int b64z_encoder_write(struct b64z_encoder *e, const uint8_t *src, size_t n)
 
 int b64z_encoder_finish(struct b64z_encoder *e)
 {
-    if (!e->err)
+    if (!e->err) {
         compress(e, 1);
+        enc_put(e, MARK);
+        for (unsigned k = CRC_SYMS; k-- > 0; )
+            enc_put(e, (e->crc >> (6 * k)) & 63);
+    }
     enc_flush(e);
     return e->err;
 }
@@ -306,6 +339,7 @@ static void dec_flush(struct b64z_decoder *d)
  * flushed each time it fills, before any byte in it can be overwritten. */
 static void dec_byte(struct b64z_decoder *d, uint8_t b)
 {
+    d->crc = crc24(d->crc, b);
     d->ring[d->wi++] = b;
     if (d->have < B64Z_WINDOW)
         d->have++;
@@ -325,6 +359,21 @@ static size_t copy_offset(const struct b64z_decoder *d, unsigned sym1)
 
 static int dec_symbol(struct b64z_decoder *d, unsigned v)
 {
+    if (d->hdr == MARK) {                               /* trailer */
+        /* Every byte is decoded, so the CRC is final: compare it a symbol
+         * at a time, and accept nothing once all 4 have matched. */
+        if (d->need == 0 || v == MARK)
+            return B64Z_E_CHAR;
+        d->need--;
+        return v == ((d->crc >> (6 * d->need)) & 63) ? B64Z_OK : B64Z_E_CHECK;
+    }
+    if (v == MARK) {                                    /* start of trailer */
+        if (d->need)
+            return B64Z_E_TRUNC;
+        d->hdr  = MARK;
+        d->need = CRC_SYMS;
+        return B64Z_OK;
+    }
     if (d->need == 0) {                                 /* token header */
         d->hdr  = (uint8_t)v;
         d->acc  = 0;
@@ -378,7 +427,7 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
 
 void b64z_decoder_init(struct b64z_decoder *d, b64z_dec_write_fn write, void *ctx)
 {
-    *d = (struct b64z_decoder){ .write = write, .ctx = ctx };
+    *d = (struct b64z_decoder){ .write = write, .ctx = ctx, .crc = CRC_INIT };
 }
 
 int b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n)
@@ -396,7 +445,7 @@ int b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n)
 int b64z_decoder_finish(struct b64z_decoder *d)
 {
     dec_flush(d);
-    if (!d->err && d->need)
+    if (!d->err && (d->hdr != MARK || d->need))
         d->err = B64Z_E_TRUNC;
     return d->err;
 }
