@@ -114,8 +114,7 @@ Before pushing:
   `/usr/include`, which changes `text10m`. One session's installs moved the
   previous format's text figure from 50.43% to 54.35%. Only compare figures
   measured on the same copy of the files: regenerate them and re-measure every row
-  you compare. The README's figures, including its previous-format row, were all
-  measured together.
+  you compare. The README's figures were all measured together.
 - **Size** is reported as a percentage of plain base64 of the same input, excluding
   the CLI's trailing newline.
 - **Time** is the best of three runs with `/usr/bin/time` (from the `time` package).

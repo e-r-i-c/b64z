@@ -156,16 +156,12 @@ The library never touches the heap. Figures below are for x86-64 at `-O2`:
 | `HASH_BITS=6` (default) | 680 B | 48.89%, 0.25 s | 58.77%, 0.61 s |
 | `HASH_BITS=8` | 872 B | 48.88%, 0.23 s | 58.70%, 0.55 s |
 | `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 48.88%, 0.15 s | 58.70%, 0.39 s |
-| Previous format, default build | 624 B | 54.35%, 0.20 s | 60.68%, 0.48 s |
 
-The decoder is the same in every build: 288 B of state (160 B in the previous
-format). Sizes are percentages of plain base64 when compressing 10 MB of text
-(licences and C headers) and 20 MB of binaries from `/bin` through the CLI; lower is
-better. Times are the best of three runs. Decompression runs at about 120 MB/s.
+The decoder is the same in every build: 288 B of state. Sizes are percentages of
+plain base64 when compressing 10 MB of text (licences and C headers) and 20 MB of
+binaries from `/bin` through the CLI; lower is better. Times are the best of three
+runs. Decompression runs at about 120 MB/s.
 
-- Against the previous format, the default build is 5.5 points smaller on this text,
-  1.9 on the binaries, and 10–11 on less repetitive text such as licences alone. It
-  is about 25% slower.
 - Use `8` for about 10% more speed, `0` for the smallest encoder, and
   `ENC_BUF=1024` for speed. Tables above 8 bits gain nothing.
 - Hash chains check at most 16 candidates per position. This is fixed: checking
@@ -205,6 +201,7 @@ can't be installed at the same time.
 
 `make check` runs the tests with the default hash chains and with brute force, under
 AddressSanitizer and UBSan. It covers:
+
 - hand-checked encodings and every error code
 - copy offsets at the edge of available history
 - callback batching and failure
