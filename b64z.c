@@ -323,12 +323,14 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
         d->bits = 0;
         if (v >= RUN_CODE) {                            /* ceil(8c/6) */
             d->need = (uint8_t)(((v - (RUN_CODE - 2)) * 4 + 2) / 3);
-        } else if (v >= BYTE_CODE) {                    /* single byte: */
-            d->need = 1;                                /* its top 2 bits */
-            d->acc  = (uint16_t)(v & 3u);               /* start the      */
-            d->bits = 2;                                /* accumulator    */
-        } else {
-            d->need = v >> 2 == LONG_CODE ? 2 : 1;
+        } else if (v >= BYTE_CODE) {
+            /* A single byte. Its top 2 bits are here, so start the
+             * accumulator with them; sym[1] completes the byte. */
+            d->need = 1;
+            d->acc  = (uint16_t)(v & 3u);
+            d->bits = 2;
+        } else {                                        /* copy */
+            d->need = (uint8_t)((v >> 2) == LONG_CODE ? 2 : 1);
         }
         return B64Z_OK;
     }
