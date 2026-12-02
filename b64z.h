@@ -15,8 +15,12 @@
  *     Copies `length` bytes starting `offset` bytes back in the output.
  *     offset < length is legal (overlapping copy, i.e. run-length).
  *
- *   Literal run (1 + ceil(8*count/6) symbols), sym[0] = 40..63:
- *     sym[0]   = 39 + count               (count 1..24)
+ *   Literal byte (2 symbols), sym[0] = 40..43:
+ *     sym[0]   [1:0] = the byte's bits 7..6
+ *     sym[1]   [5:0] = the byte's bits 5..0
+ *
+ *   Literal run (1 + ceil(8*count/6) symbols), sym[0] = 44..63:
+ *     sym[0]   = 42 + count               (count 2..21)
  *     sym[1..] the literal bytes packed MSB-first into 6-bit symbols;
  *              the final symbol is zero-padded in its low bits.
  *
@@ -51,28 +55,29 @@ enum {
     B64Z_E_WRITE  = -6  /* the write callback reported failure            */
 };
 
-#define B64Z_MAX_LITERAL 24
+#define B64Z_MAX_LITERAL 21
 #define B64Z_MIN_COPY     3
 #define B64Z_LONG_COPY   12   /* copies this long or longer take sym[2] */
 #define B64Z_MAX_COPY    75
 #define B64Z_WINDOW     256
 #define B64Z_COPY_CODES  40   /* sym[0] values below this start a copy */
 
-/* Worst-case encoded length (all literals) for n input bytes: 33 symbols per
- * full 24-byte run, plus a header and ceil(8r/6) symbols for a partial run.
- * Not NUL-terminated.
+/* Worst-case encoded length (all literals) for n input bytes: 29 symbols per
+ * full 21-byte run, plus 2 for one leftover byte, or a header and ceil(8r/6)
+ * symbols for a partial run of r >= 2. Not NUL-terminated.
  *
  * The macro is a constant expression, for sizing static arrays, but it
  * EVALUATES n MORE THAN ONCE, so never pass it anything with side effects,
- * and it wraps for n above about SIZE_MAX / 1.375. Anywhere else, use the
+ * and it wraps for n above about SIZE_MAX / 1.381. Anywhere else, use the
  * function: it evaluates n once and returns SIZE_MAX instead of wrapping. */
 #define B64Z_MAX_ENCODED_LEN(n) \
-    ((n) / 24 * 33 + ((n) % 24 ? 1 + (4 * ((n) % 24) + 2) / 3 : 0))
+    ((n) / 21 * 29 + ((n) % 21 == 1 ? 2 : \
+                      (n) % 21 ? 1 + (4 * ((n) % 21) + 2) / 3 : 0))
 
 static inline size_t b64z_max_encoded_len(size_t n)
 {
-    /* The partial-run term adds at most 32, so this bound leaves room. */
-    if (n / 24 > (SIZE_MAX - 33) / 33)
+    /* The partial-run term adds at most 28, so this bound leaves room. */
+    if (n / 21 > (SIZE_MAX - 29) / 29)
         return SIZE_MAX;
     return B64Z_MAX_ENCODED_LEN(n);
 }
@@ -129,14 +134,14 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 
 /* Encoder match finder. Default 6.
  *   0     brute force: checks all 256 offsets. The smallest encoder (424
- *         bytes of state instead of 744), but only about 8 MB/s through
+ *         bytes of state instead of 744), but only about 4 MB/s through
  *         the CLI.
  *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring,
  *         checking at most 16 candidates per position (fixed; b64z.c
  *         explains why). The default, N=6 (320 extra bytes), compressed
- *         about 5x faster than brute force through the CLI, for 0.2 points
+ *         about 8x faster than brute force through the CLI, for 0.2 points
  *         worse ratio on binaries and 1.1 on zero-heavy static libraries.
- *         8 is about 15% faster for 192 more bytes; 4 compresses about 0.6
+ *         8 is about 10% faster for 192 more bytes; 4 compresses about 0.6
  *         points worse; above 8 gains under 0.1 point.
  *         README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between

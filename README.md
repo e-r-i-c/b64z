@@ -128,19 +128,26 @@ L = 0–8: length = L + 3                     3–11, 2 symbols
 L = 9:   length = 12 + sym[2]               12–75, 3 symbols
 ```
 
-**Literal run:** 1 + ⌈8·count/6⌉ symbols, `sym[0]` = 40–63
+**Literal byte:** 2 symbols, `sym[0]` = 40–43
 
 ```
-sym[0]   = 39 + count                       count 1–24
+sym[0]   [1:0] = bits 7–6 of the byte
+sym[1]   [5:0] = bits 5–0 of the byte
+```
+
+**Literal run:** 1 + ⌈8·count/6⌉ symbols, `sym[0]` = 44–63
+
+```
+sym[0]   = 42 + count                       count 2–21
 sym[1..] the bytes, packed most significant bit first into 6-bit symbols;
          the last symbol is zero-padded in its low bits
 ```
 
 A copy repeats `length` bytes from `offset` bytes back in the output. It may
-overlap itself, so `aaaaaaaaaaa` encodes as `oYQcA`: a 1-byte literal and one 10-byte
-copy at offset 1, and 64 zero bytes encode as `oAAkAz`: a 1-byte literal and one
+overlap itself, so `aaaaaaaaaaa` encodes as `phcA`: a literal byte and one 10-byte
+copy at offset 1, and 64 zero bytes encode as `oAkAz`: a literal byte and one
 63-byte copy. Padding bits must be zero, so every token sequence has exactly one
-encoding. Incompressible data costs 33 characters per 24 bytes, 3% more than plain
+encoding. Incompressible data costs 29 characters per 21 bytes, 3.6% more than plain
 base64.
 
 ## Compile-time options
@@ -162,24 +169,27 @@ The library never touches the heap. Figures below are for x86-64 at `-O2`:
 
 | Build | Encoder state | Text | Binaries |
 |---|---|---|---|
-| `HASH_BITS=0`, brute force | 424 B | 45.11%, 1.20 s | 56.55%, 2.69 s |
-| `HASH_BITS=4` | 696 B | 45.75%, 0.28 s | 57.36%, 0.63 s |
-| `HASH_BITS=6` (default) | 744 B | 45.12%, 0.22 s | 56.79%, 0.55 s |
-| `HASH_BITS=8` | 936 B | 45.11%, 0.18 s | 56.74%, 0.46 s |
-| `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 45.11%, 0.14 s | 56.74%, 0.30 s |
+| `HASH_BITS=0`, brute force | 424 B | 44.64%, 2.32 s | 54.09%, 5.22 s |
+| `HASH_BITS=4` | 696 B | 45.27%, 0.38 s | 54.90%, 0.86 s |
+| `HASH_BITS=6` (default) | 744 B | 44.65%, 0.25 s | 54.31%, 0.62 s |
+| `HASH_BITS=8` | 936 B | 44.64%, 0.23 s | 54.26%, 0.56 s |
+| `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 44.64%, 0.17 s | 54.26%, 0.43 s |
 
 The decoder is the same in every build: 288 B of state. Sizes are percentages of
 plain base64 when compressing 10 MB of text (licences and C headers) and 20 MB of
 binaries from `/bin` through the CLI; lower is better. Times are the best of seven
-runs, which vary by about 15%. Decompression runs at about 140 MB/s.
+runs, which vary by about 15%. Decompression runs at about 120–140 MB/s.
 
-- Use `8` for about 15% more speed, `0` for the smallest encoder, and
+- Use `8` for about 10% more speed, `0` for the smallest encoder, and
   `ENC_BUF=1024` for speed. Tables above 8 bits gain under 0.1 point.
+- Brute force's speed also depends on how the compiler lays out its search loop:
+  the same code has measured 1.0 to 1.6 s on 5 MB of binaries with different
+  alignment flags. The hash builds don't show this.
 - Hash chains check at most 16 candidates per position. This is fixed: checking
   every candidate would match brute force exactly but costs speed and lets unusual
   input slow the encoder toward brute-force speed. The gap is widest on data with
   long zero runs: on 10 MB of static libraries (`.a` files), the default gives
-  52.28% and brute force 51.18%.
+  49.80% and brute force 48.69%.
 - Stack: `b64z_encode` uses 1,056 B with the default settings, because it holds an
   encoder struct. `b64z_decode` uses 432 B. Streaming calls use at most 240 B, plus
   your callback's stack. For the tightest budget, stream with the structs in static

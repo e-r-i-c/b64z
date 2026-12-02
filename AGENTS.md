@@ -124,7 +124,10 @@ Before pushing:
   the CLI's trailing newline.
 - **Time** is the best of seven runs with `/usr/bin/time` (from the `time` package),
   interleaving the builds being compared. Runs here vary by about 15%, so treat
-  smaller differences as noise.
+  smaller differences as noise. The brute-force build is also sensitive to code
+  layout: an unrelated change moved it from 1.0 to 1.6 s on 5 MB at `-O2`, while
+  `-falign-loops=32` or `-O3` put both versions at 1.3 s. Check with those flags
+  before blaming a change for a brute-force slowdown.
 - **Static libraries** (zero-heavy, for run-length behaviour):
   `cat /usr/lib/x86_64-linux-gnu/*.a | head -c 10000000 > obj10m`.
 - **Heap:** `valgrind` for the allocation count. Without the CLI's glibc stdio, the
@@ -153,16 +156,27 @@ Before pushing:
 
 ## Format history
 
-- **`main`:** literal runs of 1–24 bytes and copies of 3–75 bytes up to 256 back.
-  First symbols 0–39 start copies (`sym[0]` bits 5–2 = length code L, bits 1–0 =
-  the top 2 offset bits): L 0–8 is length 3–11 in 2 symbols, and L 9 is a long
-  copy whose `sym[2]` gives length 12–75. 40–63 start literals (count = `sym[0]` −
-  39). A full 24-byte run packs into exactly 32 symbols, so the worst case is 1.375
-  characters per byte. The default match finder is 6-bit hash chains
-  (`B64Z_HASH_BITS=6`), whose entries stay 1 byte by reading a distance of 0 mod
-  256 as 256. Decoder 288 B, default encoder 744 B.
-- **Before long copies,** up to commit `4d875cc`: the same, but copies stopped at
-  12 bytes (L 9 was length 12, 2 symbols). The owner asked for better coding of
+- **`main`:** single literal bytes, literal runs of 2–21 bytes, and copies of
+  3–75 bytes up to 256 back. First symbols 0–39 start copies (`sym[0]` bits 5–2 =
+  length code L, bits 1–0 = the top 2 offset bits): L 0–8 is length 3–11 in 2
+  symbols, and L 9 is a long copy whose `sym[2]` gives length 12–75. 40–43 are a
+  single literal byte: `sym[0]` carries its top 2 bits and `sym[1]` the rest, so
+  it takes 2 symbols with no padding. 44–63 start literal runs (count = `sym[0]` −
+  42). A full 21-byte run takes 29 symbols, so the worst case is 1.381 characters
+  per byte. The default match finder is 6-bit hash chains (`B64Z_HASH_BITS=6`),
+  whose entries stay 1 byte by reading a distance of 0 mod 256 as 256. Decoder
+  288 B, default encoder 744 B.
+- **Before single-byte literals,** up to commit `3d48058`: literal runs of 1–24
+  bytes (`sym[0]` = 39 + count), so a lone byte took 3 symbols, 4 bits of them
+  padding. Lone bytes are 45% of literal runs in the README's binaries and 16% in
+  its text. The owner proposed the 2-symbol byte; measured on the same files it is
+  0.5 points smaller on text and 2.5 on binaries and static libraries, for no
+  memory, about 64 bytes of code, and a worst case of 1.381 instead of 1.375
+  characters per byte (the shorter maximum run costs under 0.1 point). Also giving
+  4-byte runs 2 header bits, which waste 4 padding bits the same way, gained only
+  about 0.2 more for runs capped at 18, and was not adopted.
+- **Before long copies,** up to commit `4d875cc`: literal runs of 1–24 bytes as
+  above, and copies that stopped at 12 bytes (L 9 was length 12, 2 symbols). The owner asked for better coding of
   long runs of repeated bytes, and chose this layout (option A) from several
   simulated ones. Measured on the same files, long copies are 3.8 points smaller
   on the README's text, 2.0 on its binaries and 1.2 on 10 MB of static libraries,

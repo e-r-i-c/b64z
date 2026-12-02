@@ -5,6 +5,9 @@
 /* The copy length code (sym[0] bits 5..2) that means "length in sym[2]". */
 enum { LONG_CODE = B64Z_LONG_COPY - B64Z_MIN_COPY };
 
+/* sym[0] values 40..43 are a single literal byte; RUN_CODE.. start runs. */
+enum { RUN_CODE = B64Z_COPY_CODES + 4 };
+
 static const char ALPHABET[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -50,7 +53,8 @@ static void enc_put(struct b64z_encoder *e, size_t sym)
 }
 
 /* Emit buf[from..to) as one literal token. Callers keep it to at most
- * B64Z_MAX_LITERAL bytes. */
+ * B64Z_MAX_LITERAL bytes. A single byte puts its top 2 bits in sym[0], so
+ * it takes 2 symbols with no padding. */
 static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
 {
     const uint8_t *p     = e->buf + from;
@@ -60,7 +64,12 @@ static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
 
     if (count == 0)
         return;
-    enc_put(e, B64Z_COPY_CODES - 1 + count);           /* 40..63 */
+    if (count == 1) {
+        enc_put(e, B64Z_COPY_CODES + (p[0] >> 6));      /* 40..43 */
+        enc_put(e, p[0] & 63u);
+        return;
+    }
+    enc_put(e, RUN_CODE - 2 + count);                   /* 44..63 */
     for (size_t k = 0; k < count; k++) {
         acc   = (acc << 8) | p[k];
         bits += 8;
@@ -124,13 +133,13 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
  * worst case. Measured at the default 6 bits on the README's test data:
  *   - Text stops improving at 16: deeper search finds nothing better.
  *   - Binaries keep improving up to 256, the most a chain can hold within the
- *     window. There the output is identical to brute force: 56.55% of base64
- *     instead of 56.79% on binaries, and 51.18% instead of 52.28% on static
+ *     window. There the output is identical to brute force: 54.09% of base64
+ *     instead of 54.31% on binaries, and 48.69% instead of 49.80% on static
  *     libraries, whose long zero runs flood the chains. The cost is speed:
  *     static libraries compress about twice as slowly.
  *   - The cap bounds the worst case: each position costs at most 16 candidate
  *     comparisons, so no input can drag the encoder toward brute-force speed
- *     (256 candidates per position, about 5x slower).
+ *     (256 candidates per position, about 8x slower).
  *   - Below 16, compression falls off: depth 8 is 0.2 points worse on text and
  *     0.4 on binaries; depth 4 is 1.2 and 1.7 points worse.
  * Speed and worst-case performance matter more here than the last point of
@@ -296,12 +305,17 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
 {
     if (d->need == 0) {                                 /* token header */
         d->hdr  = (uint8_t)v;
-        if (v >= B64Z_COPY_CODES)                       /* ceil(8c/6) */
-            d->need = (uint8_t)(((v - (B64Z_COPY_CODES - 1)) * 4 + 2) / 3);
-        else
-            d->need = v >> 2 == LONG_CODE ? 2 : 1;
         d->acc  = 0;
         d->bits = 0;
+        if (v >= RUN_CODE) {                            /* ceil(8c/6) */
+            d->need = (uint8_t)(((v - (RUN_CODE - 2)) * 4 + 2) / 3);
+        } else if (v >= B64Z_COPY_CODES) {              /* single byte: */
+            d->need = 1;                                /* its top 2 bits */
+            d->acc  = (uint16_t)(v & 3u);               /* start the      */
+            d->bits = 2;                                /* accumulator    */
+        } else {
+            d->need = v >> 2 == LONG_CODE ? 2 : 1;
+        }
         return B64Z_OK;
     }
     d->need--;
