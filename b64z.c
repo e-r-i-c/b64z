@@ -315,6 +315,14 @@ static void dec_byte(struct b64z_decoder *d, uint8_t b)
     }
 }
 
+/* The offset given by a copy's header and sym[1], or 0 if it reaches back
+ * before the start of the output. */
+static size_t copy_offset(const struct b64z_decoder *d, unsigned sym1)
+{
+    size_t offset = (size_t)((d->hdr & 3u) << 6 | sym1) + 1;
+    return offset <= d->have ? offset : 0;
+}
+
 static int dec_symbol(struct b64z_decoder *d, unsigned v)
 {
     if (d->need == 0) {                                 /* token header */
@@ -349,14 +357,17 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
         if (d->need == 0 && acc != 0)
             return B64Z_E_PAD;
     } else if (d->need) {                               /* long copy, sym[1] */
+        /* Check the offset now, at the symbol that is wrong, and keep
+         * sym[1] for when sym[2] gives the length. */
+        if (!copy_offset(d, v))
+            return B64Z_E_OFFSET;
         d->acc = (uint16_t)v;
     } else {                                            /* copy, last symbol */
         unsigned code   = d->hdr >> 2u;
-        unsigned low    = code == LONG_CODE ? d->acc : v;
         size_t   length = code == LONG_CODE ? B64Z_LONG_COPY + v
                                             : code + B64Z_MIN_COPY;
-        size_t   offset = (size_t)((d->hdr & 3u) << 6 | low) + 1;
-        if (offset > d->have)
+        size_t   offset = copy_offset(d, code == LONG_CODE ? d->acc : v);
+        if (!offset)                    /* only a short copy can fail here */
             return B64Z_E_OFFSET;
         /* Byte at a time so overlapping copies replicate correctly. */
         while (length--)

@@ -196,8 +196,8 @@ int main(void)
     CHECK(b64z_decoded_len("oQA", 3, &len) == B64Z_E_TRUNC);
     CHECK(b64z_decoded_len("oQkA", 4, &len) == B64Z_E_TRUNC);   /* no sym[2] */
     CHECK(b64z_decoded_len("oQkAA", 5, &len) == B64Z_OK && len == 13);
-    CHECK(b64z_decoded_len("oQkB", 4, &len) == B64Z_E_TRUNC);   /* bad offset, */
-    CHECK(b64z_decoded_len("oQkBA", 5, &len) == B64Z_E_OFFSET); /* found at sym[2] */
+    CHECK(b64z_decoded_len("oQkB", 4, &len) == B64Z_E_OFFSET);  /* bad offset is */
+    CHECK(b64z_decoded_len("oQkBA", 5, &len) == B64Z_E_OFFSET); /* found at sym[1] */
     {
         struct b64z_decoder d; struct sink s = { dec, 0, 0, 0, 0 };
         b64z_decoder_init(&d, sink_bytes, &s);
