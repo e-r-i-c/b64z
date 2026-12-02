@@ -99,22 +99,22 @@ static int encodes_as(const void *s, size_t n, const char *tok)
            gl == wl && memcmp(got, want, wl) == 0;
 }
 
-/* Replace the trailer of the stream s[0..sl) with the tokens tok, then the
- * trailer for want[0..n), the bytes the new stream should decode to.
- * Returns the new length. */
-static size_t retoken(char *s, size_t sl, const char *tok, const void *want, size_t n)
+/* Append the tokens tok to s[0..sl), then the trailer for want[0..n), the
+ * bytes the whole stream should decode to. Returns the new length. To add
+ * tokens to a finished stream, pass its length minus the 5-char trailer.
+ * Streams that must fail before their trailer pass want = NULL, n = 0. */
+static size_t append(char *s, size_t sl, const char *tok, const void *want, size_t n)
 {
     size_t tl = strlen(tok);
-    memcpy(s + sl - 5, tok, tl);
-    sl += tl - 5;
-    return sl + ref_trailer(s + sl, want, n);
+    memcpy(s + sl, tok, tl);
+    return sl + tl + ref_trailer(s + sl + tl, want, n);
 }
 
-/* Do the tokens tok, sealed with a trailer for want[0..n), decode to it? */
+/* Do the tokens tok, with a trailer for want[0..n), decode to it? */
 static int decodes_to(const char *tok, const void *want, size_t n)
 {
-    char   s[256] = "=....";
-    size_t sl = retoken(s, 5, tok, want, n), len;
+    char   s[256];
+    size_t sl = append(s, 0, tok, want, n), len;
     return b64z_decode(s, sl, dec, sizeof dec, &len) == B64Z_OK &&
            len == n && memcmp(dec, want, n) == 0;
 }
@@ -289,32 +289,32 @@ int main(void)
         char   s[1200];
         size_t sl, l2;
         b64z_encode((const uint8_t *)"hello", 5, s, sizeof s, &sl);
-        l2 = retoken(s, sl, "AE", "hellohel", 8);
+        l2 = append(s, sl - 5, "AE", "hellohel", 8);
         CHECK(b64z_decoded_len(s, l2, &len) == B64Z_OK && len == 8);
-        l2 = retoken(s, sl, "AF", "", 0);
+        l2 = append(s, sl - 5, "AF", NULL, 0);
         CHECK(b64z_decoded_len(s, l2, &len) == B64Z_E_OFFSET);
         for (size_t k = 0; k < 200; k++) src[k] = (uint8_t)(k * 37 + 11);
         b64z_encode(src, 200, s, sizeof s, &sl);
         memcpy(src + 200, src + 72, 3);
-        l2 = retoken(s, sl, "B/", src, 203);          /* len 3, off 128 */
+        l2 = append(s, sl - 5, "B/", src, 203);           /* len 3, off 128 */
         CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 203 &&
               memcmp(dec, src, 203) == 0);
         memcpy(src + 200, src, 3);
-        l2 = retoken(s, sl, "DH", src, 203);          /* len 3, off 200 */
+        l2 = append(s, sl - 5, "DH", src, 203);           /* len 3, off 200 */
         CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 203 &&
               memcmp(dec, src, 203) == 0);
-        l2 = retoken(s, sl, "DI", "", 0);             /* len 3, off 201 */
+        l2 = append(s, sl - 5, "DI", NULL, 0);            /* len 3, off 201 */
         CHECK(b64z_decoded_len(s, l2, &len) == B64Z_E_OFFSET);
         for (size_t k = 0; k < 600; k++) src[k] = (uint8_t)(rnd() >> 3);
         b64z_encode(src, 600, s, sizeof s, &sl);
         memcpy(src + 600, src + 344, 75);
-        l2 = retoken(s, sl, "D/", src, 603);          /* len 3, off 256 */
+        l2 = append(s, sl - 5, "D/", src, 603);           /* len 3, off 256 */
         CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 603 &&
               memcmp(dec, src, 603) == 0);
-        l2 = retoken(s, sl, "n/A", src, 612);         /* len 12, off 256 */
+        l2 = append(s, sl - 5, "n/A", src, 612);          /* len 12, off 256 */
         CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 612 &&
               memcmp(dec, src, 612) == 0);
-        l2 = retoken(s, sl, "n//", src, 675);         /* len 75, off 256 */
+        l2 = append(s, sl - 5, "n//", src, 675);          /* len 75, off 256 */
         CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 675 &&
               memcmp(dec, src, 675) == 0);
     }
@@ -366,7 +366,7 @@ int main(void)
         struct b64z_decoder d; struct sink k = { dec, 0, 0, 0, 0 };
 
         b64z_encode((const uint8_t *)"hello", 5, s, sizeof s, &sl);
-        sl = retoken(s, sl, "AF", "", 0);              /* copy, offset 6: bad */
+        sl = append(s, sl - 5, "AF", NULL, 0);            /* copy, offset 6: bad */
         b64z_decoder_init(&d, sink_bytes, &k);
         CHECK(b64z_decoder_write(&d, s, sl) == B64Z_E_OFFSET);
         CHECK(k.len == 5 && memcmp(dec, "hello", 5) == 0);
