@@ -2,11 +2,25 @@
 #include "b64z.h"
 #include <string.h>
 
-/* The copy length code (sym[0] bits 5..2) that means "length in sym[2]". */
-enum { LONG_CODE = B64Z_LONG_COPY - B64Z_MIN_COPY };
+/* The sym[0] code space, in order: copies 0..39, single literal bytes
+ * 40..43, literal runs 44..63. */
+enum {
+    LONG_CODE = B64Z_LONG_COPY - B64Z_MIN_COPY, /* copy length code with sym[2] */
+    BYTE_CODE = B64Z_COPY_CODES,                /* + the byte's top 2 bits     */
+    RUN_CODE  = BYTE_CODE + 4                   /* + count - 2                 */
+};
 
-/* sym[0] values 40..43 are a single literal byte; RUN_CODE.. start runs. */
-enum { RUN_CODE = B64Z_COPY_CODES + 4 };
+/* The format's constants must fill the 64 codes exactly and agree with
+ * B64Z_MAX_ENCODED_LEN, which spells its numbers out to stay a plain
+ * constant expression. Each check fails to compile if it is false. */
+#define CHECK_FORMAT(name, cond) typedef char check_##name[(cond) ? 1 : -1]
+CHECK_FORMAT(copy_codes,  (LONG_CODE + 1) * 4 == B64Z_COPY_CODES);
+CHECK_FORMAT(long_copy,   B64Z_LONG_COPY + 63 == B64Z_MAX_COPY);
+CHECK_FORMAT(run_codes,   RUN_CODE - 2 + B64Z_MAX_LITERAL == 63);
+CHECK_FORMAT(bound_run,   B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) ==
+                          1 + (4 * B64Z_MAX_LITERAL + 2) / 3);
+CHECK_FORMAT(bound_extra, B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL + 1) ==
+                          B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) + 2);
 
 static const char ALPHABET[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -65,7 +79,7 @@ static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
     if (count == 0)
         return;
     if (count == 1) {
-        enc_put(e, B64Z_COPY_CODES + (p[0] >> 6));      /* 40..43 */
+        enc_put(e, BYTE_CODE + (p[0] >> 6));            /* 40..43 */
         enc_put(e, p[0] & 63u);
         return;
     }
@@ -309,7 +323,7 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
         d->bits = 0;
         if (v >= RUN_CODE) {                            /* ceil(8c/6) */
             d->need = (uint8_t)(((v - (RUN_CODE - 2)) * 4 + 2) / 3);
-        } else if (v >= B64Z_COPY_CODES) {              /* single byte: */
+        } else if (v >= BYTE_CODE) {                    /* single byte: */
             d->need = 1;                                /* its top 2 bits */
             d->acc  = (uint16_t)(v & 3u);               /* start the      */
             d->bits = 2;                                /* accumulator    */
