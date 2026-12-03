@@ -577,6 +577,42 @@ int main(void)
         CHECK(len == 3 && memcmp(dec, "012", 3) == 0);
     }
 
+    /* A missing trailer (NOCHECK) or a wrong length (LENGTH) shows only
+     * after a stream's last byte, so by then all of it has been delivered,
+     * however the input is chunked: NOCHECK comes from finish, after the
+     * writes delivered everything, and LENGTH from the write that reaches
+     * the bad symbol, which flushes before returning. The stream is 5,000
+     * bytes, so the 256-byte ring wraps many times. */
+    {
+        size_t n = 5000, el, tl;
+        for (size_t k = 0; k < n; k++) src[k] = (uint8_t)(rnd() % 16);
+        b64z_encode(src, n, enc, sizeof enc, &el);
+        tl = body(enc, el);                         /* the trailer's '=' */
+        for (int bad = 0; bad < 2; bad++) {
+            size_t end = bad ? el : tl;             /* NOCHECK: drop the trailer */
+            char   was = enc[tl + 1];
+            if (bad)                                /* LENGTH: change its first symbol */
+                enc[tl + 1] = was == 'A' ? 'B' : 'A';
+            for (size_t chunk = 1; chunk <= 4096; chunk *= 8) {
+                struct b64z_decoder d; struct sink k = { dec, 0, 0, 0, 0 };
+                int rc = B64Z_OK;
+                memset(dec, 0, n);
+                b64z_decoder_init(&d, sink_bytes, &k);
+                for (size_t i = 0; i < end && rc == B64Z_OK; i += chunk)
+                    rc = b64z_decoder_write(&d, enc + i, end - i < chunk ? end - i : chunk);
+                CHECK(rc == (bad ? B64Z_E_LENGTH : B64Z_OK));
+                CHECK(k.len == n && memcmp(dec, src, n) == 0);
+                CHECK(b64z_decoder_finish(&d) == (bad ? B64Z_E_LENGTH : B64Z_E_NOCHECK));
+                CHECK(k.len == n);
+            }
+            memset(dec, 0, n);
+            CHECK(b64z_decode(enc, end, dec, sizeof dec, &len) ==
+                  (bad ? B64Z_E_LENGTH : B64Z_E_NOCHECK));
+            CHECK(len == n && memcmp(dec, src, n) == 0);
+            enc[tl + 1] = was;
+        }
+    }
+
     /* Callback failure propagates and sticks. */
     {
         struct b64z_encoder e; struct sink s = { (unsigned char *)enc, 0, 0, 3, 0 };

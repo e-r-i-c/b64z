@@ -149,6 +149,10 @@ first, a symbol at a time, so a stream that lost or gained bytes gets
 stream cut exactly between two tokens gives it too: the decoder can't tell the two
 apart.
 
+Neither `B64Z_E_NOCHECK` nor `B64Z_E_LENGTH` can show before a stream's last byte,
+so when either is returned, every decoded byte has already reached the callback,
+or `dst` up to `cap`.
+
 `b64z_strerror(code)` returns a short description, never `NULL`.
 
 ## Format
@@ -325,6 +329,8 @@ tests cover:
   afresh after it; lengths of one and two symbols, wrong or not in shortest form
 - joined streams: concatenated, finished twice, and written after `finish`, with
   random `finish` points in every round trip compared against the reference
+- every byte delivered before a missing trailer or a wrong length is reported,
+  in chunks of 1 to 4,096 characters
 - 20,000 streams with one character changed, none of which may decode to wrong data
 - copy offsets at the edge of available history
 - callback batching and failure

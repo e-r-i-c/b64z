@@ -294,7 +294,8 @@ int  b64z_decoder_finish(struct b64z_decoder *d);  /* checks input ended after a
  * The trailer's length field is checked a symbol at a time against the
  * bytes decoded, before the checksum: a symbol that differs, including
  * one that makes the field longer than its shortest form, is
- * B64Z_E_LENGTH. Except after B64Z_OK, the bytes delivered are
- * unverified. */
+ * B64Z_E_LENGTH. Neither B64Z_E_NOCHECK nor B64Z_E_LENGTH can show before
+ * a stream's last byte, so every byte decoded has been delivered by then.
+ * Except after B64Z_OK, the bytes delivered are unverified. */
 
 #endif
