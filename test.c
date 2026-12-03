@@ -64,7 +64,7 @@ static size_t ref_trailer(char *o, const uint8_t *p, size_t n)
     o[len++] = AB[c >> 18]; o[len++] = AB[c >> 12 & 63]; o[len++] = AB[c >> 6 & 63]; o[len++] = AB[c & 63];
     return len;
 }
-/* Length-field symbols for n, by counting, to check B64Z_LENGTH_SYMS. */
+/* Length-field symbols for n, by counting. */
 static int ref_length_syms(uint64_t n)
 {
     int k = 1;
@@ -240,10 +240,50 @@ static void roundtrip(size_t n)
     CHECK(s.len == n && memcmp(src, dec, n) == 0);
 }
 
+#ifdef TEST_WRAP
+/* Built by make wrap-check, instead of the suite. A valid stream of
+ * 4,294,967,326 bytes of 'A': a literal byte, 57,266,231 copies of 75 bytes
+ * at offset 1, and its trailer, computed with a bitwise CRC outside the
+ * library. Where size_t is 32 bits its length doesn't fit, and the one-shot
+ * calls must say so rather than wrap: a wrapped count once made
+ * b64z_decode return B64Z_OK with length 100. A format error would be
+ * reported first, so B64Z_E_SPACE also shows the stream is valid. */
+static int wrap_test(void)
+{
+#if SIZE_MAX > 0xFFFFFFFF
+    printf("wrap test: skipped, size_t is wider than 32 bits\n");
+    return 0;
+#else
+    static const char trailer[] = "=+gggggEwuVJ";
+    size_t copies = 57266231, n = 2 + 3 * copies + sizeof trailer - 1, len;
+    uint8_t out[100];
+    char *s = malloc(n);
+
+    if (!s) {
+        printf("wrap test: out of memory\n");
+        return 1;
+    }
+    memcpy(s, "pB", 2);
+    for (size_t k = 0; k < copies; k++)
+        memcpy(s + 2 + 3 * k, "kA/", 3);
+    memcpy(s + 2 + 3 * copies, trailer, sizeof trailer - 1);
+    CHECK(b64z_decode(s, n, out, sizeof out, &len) == B64Z_E_SPACE && len == SIZE_MAX);
+    CHECK(b64z_decoded_len(s, n, &len) == B64Z_E_SPACE && len == SIZE_MAX);
+    free(s);
+    printf(fails ? "wrap test: %d failures\n" : "wrap test: passed\n", fails);
+    return fails != 0;
+#endif
+}
+#endif
+
 int main(void)
 {
     char out[64];
     size_t len;
+
+#ifdef TEST_WRAP
+    return wrap_test();
+#endif
 
     printf("sizeof encoder %zu, decoder %zu\n",
            sizeof(struct b64z_encoder), sizeof(struct b64z_decoder));
@@ -382,13 +422,6 @@ int main(void)
         memcpy(s + 6, "A", 1);                   /* 0, ending the field early */
         CHECK(b64z_decoded_len(s, 12, &len) == B64Z_E_LENGTH);
     }
-    /* B64Z_LENGTH_SYMS against counting, at every group boundary. */
-    for (int b = 0; b < 64; b++) {
-        uint64_t v = (uint64_t)1 << b;
-        CHECK(B64Z_LENGTH_SYMS(v - 1) == ref_length_syms(v - 1));
-        CHECK(B64Z_LENGTH_SYMS(v) == ref_length_syms(v));
-    }
-    CHECK(B64Z_LENGTH_SYMS(UINT64_MAX) == 13);
 
     /* Joined streams. Separately encoded streams concatenate; finishing
      * twice adds an empty stream; and writing after _finish starts a
@@ -558,13 +591,14 @@ int main(void)
         CHECK(b64z_decoder_write(&d, enc, len) == B64Z_E_WRITE && s.calls == 1);
     }
 
-    /* Bound is tight for incompressible input, up to the window size. The
+    /* Bound is tight for incompressible input, up to the window size,
+     * except that it budgets the longest length field, 13 symbols. The
      * bytes k * 37 + 11 never repeat within 256, so nothing can be copied. */
     for (size_t n = 0; n <= B64Z_WINDOW; n++) {
         for (size_t k = 0; k < n; k++) src[k] = (uint8_t)(k * 37 + 11);
         roundtrip(n);
         CHECK(b64z_encode(src, n, enc, sizeof enc, &len) == B64Z_OK &&
-              len == B64Z_MAX_ENCODED_LEN(n));
+              len + 13 - (size_t)ref_length_syms(n) == B64Z_MAX_ENCODED_LEN(n));
     }
 
     /* Random, low-entropy, runs, and mixed. */

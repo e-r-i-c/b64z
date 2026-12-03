@@ -85,22 +85,12 @@ enum {
 #define B64Z_WINDOW     256
 #define B64Z_COPY_CODES  40   /* sym[0] values below this start a copy */
 
-/* Symbols in a trailer's length field for n bytes: one per 5 bits, at least
- * one. A constant expression, like the macro below, and like it evaluates
- * n more than once. Up to 13 for a 64-bit n. It divides rather than
- * compares so that a 32-bit size_t doesn't trigger -Wtype-limits. */
-#define B64Z_LENGTH_SYMS(n) (1 + \
-    ((n) / (1ull <<  5) != 0) + ((n) / (1ull << 10) != 0) + \
-    ((n) / (1ull << 15) != 0) + ((n) / (1ull << 20) != 0) + \
-    ((n) / (1ull << 25) != 0) + ((n) / (1ull << 30) != 0) + \
-    ((n) / (1ull << 35) != 0) + ((n) / (1ull << 40) != 0) + \
-    ((n) / (1ull << 45) != 0) + ((n) / (1ull << 50) != 0) + \
-    ((n) / (1ull << 55) != 0) + ((n) / (1ull << 60) != 0))
-
 /* Worst-case encoded length (all literals) for n input bytes: 29 symbols per
  * full 21-byte run, plus 2 for one leftover byte, or a header and ceil(8r/6)
- * symbols for a partial run of r >= 2, plus the trailer: '=', the length
- * field and 4 checksum symbols. Not NUL-terminated. For joined streams
+ * symbols for a partial run of r >= 2, plus the longest trailer: '=', 13
+ * length symbols (enough for 64 bits) and 4 checksum symbols, 18 in all.
+ * Real trailers are shorter, 6 characters up to 31 bytes, so the bound
+ * overestimates by up to 12. Not NUL-terminated. For joined streams
  * (_finish called more than once), add up the bound for each stream's
  * bytes.
  *
@@ -111,7 +101,7 @@ enum {
 #define B64Z_MAX_ENCODED_LEN(n) \
     ((n) / 21 * 29 + ((n) % 21 == 1 ? 2 : \
                       (n) % 21 ? 1 + (4 * ((n) % 21) + 2) / 3 : 0) + \
-     5 + (size_t)B64Z_LENGTH_SYMS(n))
+     18)
 
 static inline size_t b64z_max_encoded_len(size_t n)
 {
@@ -128,12 +118,18 @@ const char *b64z_strerror(int err);
 
 /* Compress src[0..n) into dst (cap chars, not NUL-terminated).
  * *out_len receives the encoded length, also on B64Z_E_SPACE, so
- * b64z_encode(src, n, NULL, 0, &len) is a dry run that measures. */
+ * b64z_encode(src, n, NULL, 0, &len) is a dry run that measures.
+ *
+ * In this and the two calls below, a length too big for a size_t, which
+ * only a 32-bit target can reach, gives B64Z_E_SPACE with *out_len set to
+ * SIZE_MAX, whatever cap is. Decoding gets there easily: long copies turn
+ * 3 characters into 75 bytes, so 172 MB of input can decode to 4 GiB. */
 int b64z_encode(const uint8_t *src, size_t n,
                 char *dst, size_t cap, size_t *out_len);
 
 /* Decompress src[0..n) into dst (cap bytes). *out_len always receives the
- * number of bytes decoded: the full length on B64Z_OK and B64Z_E_SPACE, or,
+ * number of bytes decoded, up to SIZE_MAX: the full length on B64Z_OK and
+ * B64Z_E_SPACE, or,
  * on a format error, how many bytes decoded before the bad character (the
  * first cap of them are in dst). On B64Z_E_CHECK and B64Z_E_LENGTH, that is
  * every byte before the trailer that failed. Any of them may be wrong, or

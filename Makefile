@@ -18,7 +18,7 @@ test: test.c b64z.c b64z.h
 	$(CC) $(TEST_CFLAGS) $(LDFLAGS) -o $@ test.c b64z.c
 test-brute: test.c b64z.c b64z.h
 	$(CC) $(TEST_CFLAGS) -DB64Z_HASH_BITS=0 $(LDFLAGS) -o $@ test.c b64z.c
-check: test test-brute config-check abi-check cli-check
+check: test test-brute config-check abi-check cli-check wrap-check
 	./test && ./test-brute
 
 # The tests in configurations the two builds above don't cover, as
@@ -66,6 +66,13 @@ cli-check: b64z
 	 echo "cli-check: version, newline, round trip, joined streams and error reporting ok" || \
 	 { echo "cli-check: FAIL"; exit 1; }
 
+# The one-shot calls on a 4 GiB stream, whose length a 32-bit size_t can't
+# hold. Skips itself where size_t is wider, so it runs under check-32.
+# No sanitizers: it decodes 8 GiB, which takes about a minute.
+wrap-check: test.c b64z.c b64z.h
+	@$(CC) $(ALL_CFLAGS) -DTEST_WRAP $(LDFLAGS) -o test-wrap test.c b64z.c
+	@./test-wrap
+
 # Run all of make check as a 32-bit (-m32) build. Needs a 32-bit toolchain,
 # such as gcc-multilib; add SAN= if it lacks 32-bit sanitizer runtimes.
 # Cleans before and after, even on failure, so 32-bit binaries are never
@@ -78,6 +85,6 @@ check-32:
 	@$(MAKE) check CFLAGS="$(CFLAGS) -m32"; rc=$$?; $(MAKE) -s clean; exit $$rc
 
 clean:
-	rm -f b64z test test-brute test-cfg abi-bad *.o
+	rm -f b64z test test-brute test-cfg test-wrap abi-bad *.o
 
-.PHONY: all check check-32 config-check abi-check cli-check clean
+.PHONY: all check check-32 config-check abi-check cli-check wrap-check clean

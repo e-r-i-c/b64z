@@ -11,7 +11,7 @@ and simple code rather than speed or compression ratio.
   and the one `=`).
 - Every stream ends with its length and a CRC-24 of its data, so the decoder detects
   corruption and truncation.
-- About 4.1 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
+- About 4.2 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
   `b64z.h` to your project.
 
 ## Building
@@ -72,8 +72,13 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
   all of them, and they can't be trusted.
 - `b64z_decoded_len()` validates a stream and reports its length without a buffer,
   but it is a full decode. Don't call it just to size a buffer.
+- A length that doesn't fit in a `size_t` gives `B64Z_E_SPACE` with the length set
+  to `SIZE_MAX`, from any of the three. Only 32-bit targets get there, but decoding
+  gets there easily: long copies turn 3 characters into 75 bytes, so 172 MB of
+  input can decode to 4 GiB. Stream such input instead.
 - `B64Z_MAX_ENCODED_LEN(n)` is a constant expression for sizing static arrays. It
-  evaluates `n` more than once and wraps for huge `n`. Elsewhere, use
+  allows for the longest trailer, so it is up to 12 characters more than needed.
+  It evaluates `n` more than once and wraps for huge `n`. Elsewhere, use
   `b64z_max_encoded_len(n)`, which evaluates `n` once and saturates at `SIZE_MAX`.
 
 ### Streaming
@@ -189,7 +194,7 @@ checksum  4 symbols: CRC-24 of the bytes this stream decodes to, then of the
 
 The length takes 1 symbol up to 31 bytes, 2 up to 1,023, 3 up to 32,767, and one
 more per 5 bits, so a trailer is 6 characters for short streams, 12 for 4 GiB and
-at most 18. It must be in its shortest form. `B64Z_LENGTH_SYMS(n)` gives its size.
+at most 18. It must be in its shortest form.
 The CRC is CRC-24/OpenPGP from RFC 4880: polynomial `0x864CFB`, initial value
 `0xB704CE`, most significant bit first, no final xor. Its check value, for the
 bytes `123456789`, is `0x21CF02`.
@@ -315,8 +320,7 @@ tests cover:
 
 - hand-checked encodings, trailers and every error code
 - the trailer: required, checked symbol by symbol, length first, and starting
-  afresh after it; lengths of one and two symbols, wrong or not in shortest form;
-  `B64Z_LENGTH_SYMS` at every 5-bit boundary up to 2⁶⁴
+  afresh after it; lengths of one and two symbols, wrong or not in shortest form
 - joined streams: concatenated, finished twice, and written after `finish`, with
   random `finish` points in every round trip compared against the reference
 - 20,000 streams with one character changed, none of which may decode to wrong data
@@ -329,7 +333,9 @@ tests cover:
 - 200,000 random strings fed to the decoder
 
 It also checks that a mismatched build fails to link, and the CLI's newline, round
-trip, joined streams and error reporting.
+trip, joined streams and error reporting. On 32-bit builds, it decodes a valid
+4 GiB stream through the one-shot calls, whose length then doesn't fit in a
+`size_t`; that takes about a minute.
 
 ## Limitations
 

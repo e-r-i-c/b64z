@@ -20,7 +20,7 @@ memory cost and report it alongside its gains.
 | `b64z.c` | The whole library: streaming encoder and decoder, plus one-shot wrappers |
 | `b64z_cli.c` | `b64z -c` / `-d` / `-V` CLI; streams through a fixed 4 KB buffer |
 | `test.c` | The test suite, including an independent reference encoder |
-| `Makefile` | Build, `check`, `check-32`, configuration, link-mismatch and CLI checks |
+| `Makefile` | Build, `check`, `check-32`, configuration, link-mismatch, CLI and wrap checks |
 | `README.md` | Format, API, options, measured memory and performance, portability |
 
 ## Build and verify
@@ -29,8 +29,10 @@ memory cost and report it alongside its gains.
 make            # CLI only
 make check      # tests with the default hash finder and with brute force, under
                 # ASan+UBSan; four more configurations (config-check, listed
-                # in CONFIGS in the Makefile); the link-mismatch and CLI checks
-make check-32   # all of make check again as a 32-bit (-m32) build
+                # in CONFIGS in the Makefile); the link-mismatch and CLI checks;
+                # wrap-check, which skips itself unless size_t is 32 bits
+make check-32   # all of make check again as a 32-bit (-m32) build; its
+                # wrap-check decodes a 4 GiB stream one-shot, about a minute
 make check SAN= # without sanitizers, for toolchains that lack their runtime
 ```
 
@@ -69,9 +71,15 @@ Before pushing:
   this was reproduced. The decoder's ring indices and history count stop at the
   window size. The trailer's length field needs each stream's byte count, so
   both coders keep one as `uint64_t` (8 B each), which can't wrap in practice:
-  2⁶⁴ bytes is 584 years at 1 GB/s. A stream longer than that would fail with
-  `B64Z_E_LENGTH`, never decode wrongly. The 4.5 GiB test covers a count past
-  2³² on a 32-bit build.
+  2⁶⁴ bytes is 584 years at 1 GB/s. Past that, both counts would wrap the same
+  way, so the trailer would carry the length modulo 2⁶⁴ and still match: the
+  README's limit of 2⁶⁴ − 1 bytes is the length field's range, not something the
+  decoder enforces. The 4.5 GiB test covers a count past 2³² on a 32-bit build.
+  The one exception is the one-shot calls' output count, which must be a `size_t`
+  because they report it as one. It stops at `SIZE_MAX` instead of wrapping, and
+  that value means `B64Z_E_SPACE` whatever the buffer size. A wrapped count once
+  made `b64z_decode` return `B64Z_OK` with length 100 for a valid 4 GiB stream,
+  which 172 MB of long copies decode to; `wrap-check` reproduces it.
 - **Configuration that changes struct layout must be part of the symbol names.**
   `B64Z_HASH_BITS` and `B64Z_ENC_BUF` are pasted into the encoder function names
   through `B64Z_ABI()`, so mismatched builds fail to link instead of corrupting
@@ -303,10 +311,10 @@ Before pushing:
 
 ## Review history
 
-The code has had five adversarial reviews, written in the style of Linus Torvalds
+The code has had six adversarial reviews, written in the style of Linus Torvalds
 at the owner's request. The first two were on the 1–32 / 3–18 format's code, the
 third on the 1–24 / 3–12 format's, the fourth on `main`'s current one, and the
-fifth on `experiment/crc24`. All their bugs and nits are fixed, and the fixes
+fifth and sixth on `experiment/crc24`. All their bugs and nits are fixed, and the fixes
 carried over to the current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
@@ -332,5 +340,15 @@ carried over to the current format:
   stop tampering; a decompression cost measured on binaries only (documented as
   16%; it takes 17% longer on binaries and 27% on text); an enum constant and a shift that assumed a 32-bit `int`; a test helper
   that faked a trailer and relied on `size_t` wrapping.
+- **Sixth review** (`experiment/crc24`, after the length field): the one-shot
+  calls' `size_t` output count wrapped on 32-bit targets, so a valid stream that
+  decodes to over 4 GiB returned `B64Z_OK` with a wrong length; this was
+  reproduced, and is also on `main`. Also fixed: a decoder comment still saying
+  no byte count was kept; this file claiming a stream past 2⁶⁴ bytes would fail.
+  At the owner's request, `B64Z_LENGTH_SYMS` was dropped: the size bound now
+  allows for the longest trailer, so it overestimates by up to 12 characters.
+  Net effect: code 4,114 → 4,185 B at `-Os`, no change in state or stack.
+  Not acted on: `make check` doesn't use `-Werror`, so `check-32` passes with
+  warnings (see Build and verify); `MARK` and `IN_LENGTH` share the value 64.
 
 Its one remaining design question is open decision 1 above.

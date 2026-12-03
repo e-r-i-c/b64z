@@ -13,7 +13,8 @@ enum {
     MARK        = 64,                           /* '='                         */
     IN_LENGTH   = 64,                           /* decoder: in a length field  */
     IN_CHECKSUM = 65,                           /* decoder: in a checksum      */
-    CRC_SYMS    = 4                             /* checksum symbols            */
+    CRC_SYMS    = 4,                            /* checksum symbols            */
+    LENGTH_MAX  = 13                            /* length symbols, at most     */
 };
 
 /* The format's constants must fill the 64 codes exactly and agree with
@@ -24,13 +25,12 @@ CHECK_FORMAT(copy_codes,  (LONG_CODE + 1) * 4 == B64Z_COPY_CODES);
 CHECK_FORMAT(long_copy,   B64Z_LONG_COPY + 63 == B64Z_MAX_COPY);
 CHECK_FORMAT(run_codes,   RUN_CODE - 2 + B64Z_MAX_LITERAL == 63);
 CHECK_FORMAT(bound_run,   B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) ==
-                          1 + (4 * B64Z_MAX_LITERAL + 2) / 3 + 1 + 1 + CRC_SYMS);
+                          1 + (4 * B64Z_MAX_LITERAL + 2) / 3 + 1 + LENGTH_MAX + CRC_SYMS);
 CHECK_FORMAT(bound_extra, B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL + 1) ==
                           B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) + 2);
-CHECK_FORMAT(bound_empty, B64Z_MAX_ENCODED_LEN(0) == 1 + 1 + CRC_SYMS);
+CHECK_FORMAT(bound_empty, B64Z_MAX_ENCODED_LEN(0) == 1 + LENGTH_MAX + CRC_SYMS);
 CHECK_FORMAT(crc_syms,    CRC_SYMS * 6 == 24);
-CHECK_FORMAT(length_syms, B64Z_LENGTH_SYMS(31) == 1 && B64Z_LENGTH_SYMS(32) == 2 &&
-                          B64Z_LENGTH_SYMS(UINT64_MAX) == 13);
+CHECK_FORMAT(length_max,  (LENGTH_MAX - 1) * 5 < 64 && LENGTH_MAX * 5 >= 64);
 
 /* The 64 symbols, then the trailer mark at index MARK. */
 static const char ALPHABET[] =
@@ -356,9 +356,10 @@ static void dec_flush(struct b64z_decoder *d)
     d->fl = d->wi;
 }
 
-/* No running byte count is kept, only history saturating at WINDOW, so
- * stream length is unlimited even where size_t is 32 bits. The ring is
- * flushed each time it fills, before any byte in it can be overwritten. */
+/* The stream's byte count is a uint64_t, for the trailer's length, so it
+ * doesn't wrap where size_t is 32 bits; history saturates at WINDOW. The
+ * ring is flushed each time it fills, before any byte in it can be
+ * overwritten. */
 static void dec_byte(struct b64z_decoder *d, uint8_t b)
 {
     d->crc = crc24(d->crc, b);
@@ -503,7 +504,9 @@ int b64z_decoder_finish(struct b64z_decoder *d)
 /* --------------------------------------------------------- one-shot API */
 
 /* Sink into a fixed buffer. Overflow is dropped but counted, so the caller
- * learns the size it would have needed. */
+ * learns the size it would have needed. The count stops at SIZE_MAX rather
+ * than wrap: on a 32-bit target, a wrapped count once made b64z_decode
+ * return B64Z_OK with a wrong length for a 4 GiB stream. */
 struct buf_sink {
     void  *p;
     size_t cap, len;
@@ -514,7 +517,13 @@ static void buf_put(struct buf_sink *b, const void *data, size_t n)
     if (b->len < b->cap)
         memcpy((char *)b->p + b->len, data,
                n < b->cap - b->len ? n : b->cap - b->len);
-    b->len += n;
+    b->len = n < SIZE_MAX - b->len ? b->len + n : SIZE_MAX;
+}
+
+/* SIZE_MAX means the output didn't fit in a size_t, whatever the cap. */
+static int buf_result(const struct buf_sink *b)
+{
+    return b->len > b->cap || b->len == SIZE_MAX ? B64Z_E_SPACE : B64Z_OK;
 }
 
 static int buf_put_chars(void *ctx, const char *data, size_t n)
@@ -539,7 +548,7 @@ int b64z_encode(const uint8_t *src, size_t n,
     b64z_encoder_write(&e, src, n);
     b64z_encoder_finish(&e);            /* buf_put_chars cannot fail */
     *out_len = b.len;
-    return b.len > b.cap ? B64Z_E_SPACE : B64Z_OK;
+    return buf_result(&b);
 }
 
 int b64z_decode(const char *src, size_t n,
@@ -553,13 +562,11 @@ int b64z_decode(const char *src, size_t n,
     b64z_decoder_write(&d, src, n);
     rc = b64z_decoder_finish(&d);       /* buf_put_bytes cannot fail */
     *out_len = b.len;
-    if (rc != B64Z_OK)
-        return rc;
-    return b.len > b.cap ? B64Z_E_SPACE : B64Z_OK;
+    return rc != B64Z_OK ? rc : buf_result(&b);
 }
 
 int b64z_decoded_len(const char *src, size_t n, size_t *out_len)
 {
     int rc = b64z_decode(src, n, NULL, 0, out_len);
-    return rc == B64Z_E_SPACE ? B64Z_OK : rc;
+    return rc == B64Z_E_SPACE && *out_len != SIZE_MAX ? B64Z_OK : rc;
 }
