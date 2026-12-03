@@ -50,7 +50,6 @@ concatenated: `cat a.b64z b.b64z | ./b64z -d` decodes both, one after the other.
 `_PATCH`, and `B64Z_VERSION_NUMBER` (major × 10000 + minor × 100 + patch) for
 `#if` tests. b64z is pre-1.0: any release may change the API or the stream format,
 and streams carry no version marker, so encode and decode with the same version.
-(Streams from builds before the checksum trailer are rejected, since they lack it.)
 
 ### One-shot
 
@@ -116,18 +115,21 @@ buffer fills and at the end of each `write` or `finish`.
 
 ### Errors
 
-| Code | Meaning |
-|---|---|
-| `B64Z_OK` (0) | Success |
-| `B64Z_E_SPACE` | Destination too small; the length out-parameter holds the size needed |
-| `B64Z_E_CHAR` | Character outside the base64 alphabet |
-| `B64Z_E_TRUNC` | Input ends in the middle of a token: it was cut off |
-| `B64Z_E_OFFSET` | A copy points before the start of the output |
-| `B64Z_E_PAD` | Nonzero padding bits after a literal run |
-| `B64Z_E_WRITE` | The write callback returned nonzero |
-| `B64Z_E_CHECK` | The trailer is wrong, cut short or malformed |
-| `B64Z_E_NOCHECK` | Input ends between tokens without a trailer |
-| `B64Z_E_LENGTH` | The trailer's length doesn't match the bytes decoded |
+| Code | Encode | Decode | Meaning |
+|---|:-:|:-:|---|
+| `B64Z_OK` (0) | ✓ | ✓ | Success |
+| `B64Z_E_SPACE` | ✓ | ✓ | One-shot only: destination too small; the length out-parameter holds the size needed |
+| `B64Z_E_WRITE` | ✓ | ✓ | Streaming only: the write callback returned nonzero |
+| `B64Z_E_CHAR` | | ✓ | Character outside the base64 alphabet |
+| `B64Z_E_TRUNC` | | ✓ | Input ends in the middle of a token: it was cut off |
+| `B64Z_E_OFFSET` | | ✓ | A copy points before the start of the output |
+| `B64Z_E_PAD` | | ✓ | Nonzero padding bits after a literal run |
+| `B64Z_E_CHECK` | | ✓ | The trailer is wrong, cut short or malformed |
+| `B64Z_E_NOCHECK` | | ✓ | Input ends between tokens without a trailer |
+| `B64Z_E_LENGTH` | | ✓ | The trailer's length doesn't match the bytes decoded |
+
+The encoder can only fail for lack of somewhere to put its output; every input is
+valid. The decoder's other errors are all about the input.
 
 Input that stops early gives one of three errors, by where it stops: inside a token
 (`B64Z_E_TRUNC`), cleanly between tokens with no trailer (`B64Z_E_NOCHECK`), or
@@ -136,10 +138,9 @@ with the trailer is `B64Z_E_CHECK`, including a character outside the alphabet,
 except a length that doesn't match, which is `B64Z_E_LENGTH`. The length is checked
 first, a symbol at a time, so a stream that lost or gained bytes gets
 `B64Z_E_LENGTH`, and one with the right number of wrong bytes gets
-`B64Z_E_CHECK`.
-`B64Z_E_NOCHECK` is what a stream with no checksum gives, such as one from before
-the trailer existed. A stream cut exactly between two tokens gives it too: the
-decoder can't tell the two apart.
+`B64Z_E_CHECK`. `B64Z_E_NOCHECK` is what a stream with its trailer missing gives. A
+stream cut exactly between two tokens gives it too: the decoder can't tell the two
+apart.
 
 `b64z_strerror(code)` returns a short description, never `NULL`.
 
@@ -194,13 +195,21 @@ The CRC is CRC-24/OpenPGP from RFC 4880: polynomial `0x864CFB`, initial value
 bytes `123456789`, is `0x21CF02`.
 
 A copy repeats `length` bytes from `offset` bytes back in the output. It may
-overlap itself, so `aaaaaaaaaaa` encodes as `phcA=LIkuc`: a literal byte, one 10-byte
-copy at offset 1, and the trailer, with length 11 (`L`). 64 zero bytes encode as
-`oAkAz=gCXjah`: a literal byte, one 63-byte copy and the trailer, whose length 64
-takes two symbols, `g` (0, more to come) and `C` (2 × 32). Empty input encodes as
-just the trailer, `=AYWnT`. Padding bits must be zero, so every token sequence has
-exactly one encoding. Incompressible data costs 29 characters per 21 bytes, 3.6%
-more than plain base64, plus the trailer.
+overlap itself, so eleven equal bytes encode as a literal byte and one 10-byte copy
+at offset 1, then the trailer. 64 zero bytes encode as a literal byte and one
+63-byte copy, and their length, 64, takes two symbols: 0 with bit 5 set, then 2.
+Empty input encodes as just the trailer. Padding bits must be zero, so every token
+sequence has exactly one encoding. Incompressible data costs 29 characters per 21
+bytes, 3.6% more than plain base64, plus the trailer.
+
+Copies reach at most 256 bytes back. This is deliberate: the window sets the
+memory both sides need, and memory comes before ratio here. The decoder keeps the
+last 256 bytes as its history, and the encoder keeps the window plus 75 bytes of
+lookahead in its struct, which `b64z_encode` holds on the stack. A wider window
+would grow both, and the encoder's hash chains more than proportionally, since
+their entries fit in one byte only because distances do. Longer reach would
+compress better, but b64z aims for small, simple code with predictable memory,
+not for the best ratio.
 
 A corrupted stream that still parses passes the checksum by chance about once in
 17 million (2⁻²⁴). Measured on 100-byte to 10 KB pieces of the text and binaries

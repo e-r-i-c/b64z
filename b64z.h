@@ -36,7 +36,7 @@
  *              symbols, most significant first. CRC-24/OpenPGP (RFC 4880):
  *              polynomial 0x864CFB, initial value 0xB704CE, MSB-first, no
  *              final xor.
- *     An empty input encodes as just the trailer, "=AYWnT".
+ *     An empty input encodes as just the trailer.
  *
  * In joined streams, each trailer covers only its own stream's bytes, but
  * the window runs on: copies may reach back into the streams before, so a
@@ -287,10 +287,9 @@ int  b64z_decoder_finish(struct b64z_decoder *d);  /* checks input ended after a
 /* How b64z_decoder_finish tells the ways a stream can end apart:
  *   B64Z_OK         right after a trailer that matched.
  *   B64Z_E_TRUNC    in the middle of a token: the stream was cut off.
- *   B64Z_E_NOCHECK  cleanly between tokens, with no trailer: a stream with
- *                   no checksum, such as one from before the trailer
- *                   existed, or (indistinguishably) one cut exactly
- *                   between two tokens.
+ *   B64Z_E_NOCHECK  cleanly between tokens, with no trailer: a stream
+ *                   whose trailer is missing, or (indistinguishably) one
+ *                   cut exactly between two tokens.
  *   B64Z_E_CHECK    inside a trailer. Once its '=' has appeared, anything
  *                   wrong with the trailer is B64Z_E_CHECK, except a length
  *                   that doesn't match: a checksum symbol that doesn't
