@@ -25,11 +25,18 @@
  *     sym[1..] the literal bytes packed MSB-first into 6-bit symbols;
  *              the final symbol is zero-padded in its low bits.
  *
- *   Trailer (5 chars), after the last token, ending the stream:
- *     '=', then the CRC-24 of the bytes this stream decodes to, 4 symbols,
- *     most significant first. CRC-24/OpenPGP (RFC 4880): polynomial
- *     0x864CFB, initial value 0xB704CE, MSB-first, no final xor. An empty
- *     input encodes as just the trailer, "=twTO".
+ *   Trailer (6 to 18 chars), after the last token, ending the stream:
+ *     '='
+ *     length   the number of bytes this stream decodes to, 5 bits per
+ *              symbol, least significant first. Each symbol's bit 5 is set
+ *              if another follows, so lengths 0..31 take 1 symbol, up to
+ *              1023 take 2, and so on. It must be the shortest form.
+ *     checksum CRC-24 of the bytes this stream decodes to, then of the
+ *              length symbols' values (0..63, one byte each), in 4
+ *              symbols, most significant first. CRC-24/OpenPGP (RFC 4880):
+ *              polynomial 0x864CFB, initial value 0xB704CE, MSB-first, no
+ *              final xor.
+ *     An empty input encodes as just the trailer, "=AYWnT".
  *
  * In joined streams, each trailer covers only its own stream's bytes, but
  * the window runs on: copies may reach back into the streams before, so a
@@ -67,7 +74,8 @@ enum {
     B64Z_E_PAD    = -5, /* nonzero padding bits after a literal run       */
     B64Z_E_WRITE  = -6, /* the write callback reported failure            */
     B64Z_E_CHECK  = -7, /* trailer wrong, cut short or malformed          */
-    B64Z_E_NOCHECK = -8 /* stream ends between tokens, no trailer         */
+    B64Z_E_NOCHECK = -8, /* stream ends between tokens, no trailer        */
+    B64Z_E_LENGTH = -9  /* trailer's length doesn't match the data        */
 };
 
 #define B64Z_MAX_LITERAL 21
@@ -76,13 +84,25 @@ enum {
 #define B64Z_MAX_COPY    75
 #define B64Z_WINDOW     256
 #define B64Z_COPY_CODES  40   /* sym[0] values below this start a copy */
-#define B64Z_TRAILER_LEN  5   /* '=' and 4 checksum symbols            */
+
+/* Symbols in a trailer's length field for n bytes: one per 5 bits, at least
+ * one. A constant expression, like the macro below, and like it evaluates
+ * n more than once. Up to 13 for a 64-bit n. It divides rather than
+ * compares so that a 32-bit size_t doesn't trigger -Wtype-limits. */
+#define B64Z_LENGTH_SYMS(n) (1 + \
+    ((n) / (1ull <<  5) != 0) + ((n) / (1ull << 10) != 0) + \
+    ((n) / (1ull << 15) != 0) + ((n) / (1ull << 20) != 0) + \
+    ((n) / (1ull << 25) != 0) + ((n) / (1ull << 30) != 0) + \
+    ((n) / (1ull << 35) != 0) + ((n) / (1ull << 40) != 0) + \
+    ((n) / (1ull << 45) != 0) + ((n) / (1ull << 50) != 0) + \
+    ((n) / (1ull << 55) != 0) + ((n) / (1ull << 60) != 0))
 
 /* Worst-case encoded length (all literals) for n input bytes: 29 symbols per
  * full 21-byte run, plus 2 for one leftover byte, or a header and ceil(8r/6)
- * symbols for a partial run of r >= 2, plus the 5-char trailer. Not
- * NUL-terminated. For joined streams (_finish called more than once), add
- * up the bound for each stream's bytes.
+ * symbols for a partial run of r >= 2, plus the trailer: '=', the length
+ * field and 4 checksum symbols. Not NUL-terminated. For joined streams
+ * (_finish called more than once), add up the bound for each stream's
+ * bytes.
  *
  * The macro is a constant expression, for sizing static arrays, but it
  * EVALUATES n MORE THAN ONCE, so never pass it anything with side effects,
@@ -90,12 +110,13 @@ enum {
  * function: it evaluates n once and returns SIZE_MAX instead of wrapping. */
 #define B64Z_MAX_ENCODED_LEN(n) \
     ((n) / 21 * 29 + ((n) % 21 == 1 ? 2 : \
-                      (n) % 21 ? 1 + (4 * ((n) % 21) + 2) / 3 : 0) + 5)
+                      (n) % 21 ? 1 + (4 * ((n) % 21) + 2) / 3 : 0) + \
+     5 + (size_t)B64Z_LENGTH_SYMS(n))
 
 static inline size_t b64z_max_encoded_len(size_t n)
 {
-    /* The partial run and trailer add at most 28 + 5, so this leaves room. */
-    if (n / 21 > (SIZE_MAX - 33) / 29)
+    /* The partial run and trailer add at most 28 + 18, so this leaves room. */
+    if (n / 21 > (SIZE_MAX - 46) / 29)
         return SIZE_MAX;
     return B64Z_MAX_ENCODED_LEN(n);
 }
@@ -114,9 +135,9 @@ int b64z_encode(const uint8_t *src, size_t n,
 /* Decompress src[0..n) into dst (cap bytes). *out_len always receives the
  * number of bytes decoded: the full length on B64Z_OK and B64Z_E_SPACE, or,
  * on a format error, how many bytes decoded before the bad character (the
- * first cap of them are in dst). On B64Z_E_CHECK, that is every byte before
- * the trailer that failed. Any of them may be wrong, or none, if the damage
- * is in the trailer itself. */
+ * first cap of them are in dst). On B64Z_E_CHECK and B64Z_E_LENGTH, that is
+ * every byte before the trailer that failed. Any of them may be wrong, or
+ * none, if the damage is in the trailer itself. */
 int b64z_decode(const char *src, size_t n,
                 uint8_t *dst, size_t cap, size_t *out_len);
 
@@ -153,15 +174,15 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 #define B64Z_ENC_OUT 64
 
 /* Encoder match finder. Default 6.
- *   0     brute force: checks all 256 offsets. The smallest encoder (424
- *         bytes of state instead of 752), but only about 8 MB/s through
+ *   0     brute force: checks all 256 offsets. The smallest encoder (432
+ *         bytes of state instead of 760), but only about 8 MB/s through
  *         the CLI.
  *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring,
  *         checking at most 16 candidates per position (fixed; b64z.c
  *         explains why). The default, N=6 (320 extra bytes), compressed
  *         5-6x faster than brute force through the CLI, for 0.2 points
  *         worse ratio on binaries and 1.1 on zero-heavy static libraries.
- *         8 is about 10% faster for 192 more bytes; 4 compresses about 0.6
+ *         8 is about 5% faster for 192 more bytes; 4 compresses about 0.6
  *         points worse; above 8 gains under 0.1 point.
  *         README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between
@@ -196,6 +217,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 struct b64z_encoder {
     b64z_enc_write_fn write;
     void         *ctx;
+    uint64_t      count;  /* bytes of this stream's input so far       */
     uint32_t      crc;    /* CRC-24 of this stream's input so far      */
     uint16_t      fill;   /* bytes held in buf                         */
     uint16_t      cur;    /* next byte to encode                       */
@@ -217,6 +239,7 @@ struct b64z_encoder {
 struct b64z_decoder {
     b64z_dec_write_fn write;
     void         *ctx;
+    uint64_t      count;   /* bytes of this stream's output so far     */
     uint32_t      crc;     /* CRC-24 of this stream's output so far    */
     uint16_t      acc;     /* literal bits, or a long copy's sym[1]    */
     uint8_t       bits;    /* bits held in acc                         */
@@ -269,9 +292,14 @@ int  b64z_decoder_finish(struct b64z_decoder *d);  /* checks input ended after a
  *                   existed, or (indistinguishably) one cut exactly
  *                   between two tokens.
  *   B64Z_E_CHECK    inside a trailer. Once its '=' has appeared, anything
- *                   wrong with the trailer is B64Z_E_CHECK: a symbol that
- *                   doesn't match, a character outside the alphabet, or
- *                   input ending before all 4 symbols.
- * Except after B64Z_OK, the bytes delivered are unverified. */
+ *                   wrong with the trailer is B64Z_E_CHECK, except a length
+ *                   that doesn't match: a checksum symbol that doesn't
+ *                   match, a character outside the alphabet or a '=', or
+ *                   input ending before the trailer is complete.
+ * The trailer's length field is checked a symbol at a time against the
+ * bytes decoded, before the checksum: a symbol that differs, including
+ * one that makes the field longer than its shortest form, is
+ * B64Z_E_LENGTH. Except after B64Z_OK, the bytes delivered are
+ * unverified. */
 
 #endif

@@ -48,8 +48,8 @@ abi-check:
 
 # The CLI must print its version, end its output with a newline, round-trip
 # through a pipe, decode concatenated outputs as one, and tell read errors,
-# write errors, bad input, a cut-off token, a missing trailer and a bad or
-# cut-off trailer apart.
+# write errors, bad input, a cut-off token, a missing trailer, a wrong
+# length and a bad or cut-off trailer apart.
 cli-check: b64z
 	@./b64z -V | grep -qx 'b64z [0-9]*\.[0-9]*\.[0-9]*' && \
 	 printf 'hello' | ./b64z -c | wc -l | grep -q '^ *1$$' && \
@@ -58,8 +58,9 @@ cli-check: b64z
 	 printf 'sAAB' | ./b64z -d 2>&1 >/dev/null | grep -q 'padding' && \
 	 printf 'sAA' | ./b64z -d 2>&1 >/dev/null | grep -q 'middle of a token' && \
 	 printf 'pB' | ./b64z -d 2>&1 >/dev/null | grep -q 'without a checksum' && \
-	 printf 'pB=/ob7' | ./b64z -d 2>&1 >/dev/null | grep -q 'mismatch' && \
-	 printf 'pB=/o' | ./b64z -d 2>&1 >/dev/null | grep -q 'mismatch' && \
+	 printf 'pB=BW385' | ./b64z -d 2>&1 >/dev/null | grep -q 'checksum mismatch' && \
+	 printf 'pB=BW3' | ./b64z -d 2>&1 >/dev/null | grep -q 'checksum mismatch' && \
+	 printf 'pB=CW384' | ./b64z -d 2>&1 >/dev/null | grep -q 'length' && \
 	 ./b64z -c < / 2>&1 >/dev/null | grep -q 'read error' && \
 	 ./b64z -c < b64z.c 2>&1 >/dev/full | grep -q 'write error' && \
 	 echo "cli-check: version, newline, round trip, joined streams and error reporting ok" || \

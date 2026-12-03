@@ -4,13 +4,16 @@
 
 /* The sym[0] code space, in order: copies 0..39, single literal bytes
  * 40..43, literal runs 44..63. MARK, outside it, stands for the '=' that
- * starts the trailer. */
+ * starts a trailer. The decoder's hdr holds IN_LENGTH or IN_CHECKSUM while
+ * it reads one, and IN_CHECKSUM, with need 0, once the trailer is over. */
 enum {
-    LONG_CODE = B64Z_LONG_COPY - B64Z_MIN_COPY, /* copy length code with sym[2] */
-    BYTE_CODE = B64Z_COPY_CODES,                /* + the byte's top 2 bits     */
-    RUN_CODE  = BYTE_CODE + 4,                  /* + count - 2                 */
-    MARK      = 64,                             /* '='                         */
-    CRC_SYMS  = B64Z_TRAILER_LEN - 1            /* checksum symbols            */
+    LONG_CODE   = B64Z_LONG_COPY - B64Z_MIN_COPY, /* copy length code, sym[2] */
+    BYTE_CODE   = B64Z_COPY_CODES,              /* + the byte's top 2 bits     */
+    RUN_CODE    = BYTE_CODE + 4,                /* + count - 2                 */
+    MARK        = 64,                           /* '='                         */
+    IN_LENGTH   = 64,                           /* decoder: in a length field  */
+    IN_CHECKSUM = 65,                           /* decoder: in a checksum      */
+    CRC_SYMS    = 4                             /* checksum symbols            */
 };
 
 /* The format's constants must fill the 64 codes exactly and agree with
@@ -21,11 +24,13 @@ CHECK_FORMAT(copy_codes,  (LONG_CODE + 1) * 4 == B64Z_COPY_CODES);
 CHECK_FORMAT(long_copy,   B64Z_LONG_COPY + 63 == B64Z_MAX_COPY);
 CHECK_FORMAT(run_codes,   RUN_CODE - 2 + B64Z_MAX_LITERAL == 63);
 CHECK_FORMAT(bound_run,   B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) ==
-                          1 + (4 * B64Z_MAX_LITERAL + 2) / 3 + B64Z_TRAILER_LEN);
+                          1 + (4 * B64Z_MAX_LITERAL + 2) / 3 + 1 + 1 + CRC_SYMS);
 CHECK_FORMAT(bound_extra, B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL + 1) ==
                           B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) + 2);
-CHECK_FORMAT(bound_empty, B64Z_MAX_ENCODED_LEN(0) == B64Z_TRAILER_LEN);
+CHECK_FORMAT(bound_empty, B64Z_MAX_ENCODED_LEN(0) == 1 + 1 + CRC_SYMS);
 CHECK_FORMAT(crc_syms,    CRC_SYMS * 6 == 24);
+CHECK_FORMAT(length_syms, B64Z_LENGTH_SYMS(31) == 1 && B64Z_LENGTH_SYMS(32) == 2 &&
+                          B64Z_LENGTH_SYMS(UINT64_MAX) == 13);
 
 /* The 64 symbols, then the trailer mark at index MARK. */
 static const char ALPHABET[] =
@@ -62,6 +67,13 @@ static uint32_t crc24(uint32_t crc, uint8_t b)
     return crc;
 }
 
+/* The next symbol of a trailer's length field for n, the length still to
+ * write: its low 5 bits, and bit 5 if more symbols follow. */
+static unsigned length_sym(uint64_t n)
+{
+    return (unsigned)(n & 31) | (n >> 5 ? 32u : 0u);
+}
+
 const char *b64z_strerror(int err)
 {
     switch (err) {
@@ -74,6 +86,7 @@ const char *b64z_strerror(int err)
     case B64Z_E_WRITE:  return "write callback failed";
     case B64Z_E_CHECK:  return "checksum mismatch or malformed trailer";
     case B64Z_E_NOCHECK: return "input ends without a checksum trailer";
+    case B64Z_E_LENGTH: return "length in trailer doesn't match the data";
     }
     return "unknown error";
 }
@@ -300,8 +313,9 @@ int b64z_encoder_write(struct b64z_encoder *e, const uint8_t *src, size_t n)
         memcpy(e->buf + fill, src, k);
         for (size_t j = 0; j < k; j++)
             e->crc = crc24(e->crc, src[j]);
-        e->fill = (uint16_t)(fill + k);
-        src    += k;
+        e->fill  = (uint16_t)(fill + k);
+        e->count += k;
+        src     += k;
         n      -= k;
         compress(e, 0);
     }
@@ -314,9 +328,15 @@ int b64z_encoder_finish(struct b64z_encoder *e)
     if (!e->err) {
         compress(e, 1);
         enc_put(e, MARK);
+        do {                    /* the length; leaves count 0 for a joined stream */
+            unsigned sym = length_sym(e->count);
+            e->crc     = crc24(e->crc, (uint8_t)sym);
+            e->count >>= 5;
+            enc_put(e, sym);
+        } while (e->count);
         for (unsigned k = CRC_SYMS; k-- > 0; )
             enc_put(e, (e->crc >> (6 * k)) & 63);
-        e->crc = CRC_INIT;              /* for a joined stream, if written */
+        e->crc = CRC_INIT;      /* for a joined stream, if written */
     }
     enc_flush(e);
     return e->err;
@@ -342,6 +362,7 @@ static void dec_flush(struct b64z_decoder *d)
 static void dec_byte(struct b64z_decoder *d, uint8_t b)
 {
     d->crc = crc24(d->crc, b);
+    d->count++;
     d->ring[d->wi++] = b;
     if (d->have < B64Z_WINDOW)
         d->have++;
@@ -361,12 +382,28 @@ static size_t copy_offset(const struct b64z_decoder *d, unsigned sym1)
 
 static int dec_symbol(struct b64z_decoder *d, unsigned v)
 {
-    if (d->hdr == MARK && d->need) {                    /* trailer */
-        /* Every byte of this stream is decoded, so its CRC is final:
-         * compare it a symbol at a time. Once it has all matched, start
-         * afresh for a joined stream that may follow. need is then 0 and
-         * hdr still MARK, which is how finish knows the input ended
-         * right after a trailer. */
+    if (d->hdr == IN_LENGTH) {                          /* trailer length */
+        /* Every byte of this stream is decoded, so compare the field with
+         * the count a symbol at a time. Shifting the count down leaves it
+         * 0 after the last symbol, ready for a joined stream. need stays
+         * 1 throughout, to say the trailer isn't over. */
+        if (v == MARK)
+            return B64Z_E_CHECK;
+        if (v != length_sym(d->count))
+            return B64Z_E_LENGTH;
+        d->crc     = crc24(d->crc, (uint8_t)v);
+        d->count >>= 5;
+        if (!(v & 32)) {
+            d->hdr  = IN_CHECKSUM;
+            d->need = CRC_SYMS;
+        }
+        return B64Z_OK;
+    }
+    if (d->hdr == IN_CHECKSUM && d->need) {             /* trailer checksum */
+        /* The CRC is final: compare it a symbol at a time. Once it has
+         * all matched, start afresh for a joined stream that may follow.
+         * need is then 0 and hdr still IN_CHECKSUM, which is how finish
+         * knows the input ended right after a trailer. */
         d->need--;
         if (v != ((d->crc >> (6 * d->need)) & 63))
             return B64Z_E_CHECK;
@@ -377,8 +414,8 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
     if (v == MARK) {                                    /* start of trailer */
         if (d->need)
             return B64Z_E_TRUNC;
-        d->hdr  = MARK;
-        d->need = CRC_SYMS;
+        d->hdr  = IN_LENGTH;
+        d->need = 1;
         return B64Z_OK;
     }
     if (d->need == 0) {                                 /* token header */
@@ -442,7 +479,7 @@ int b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n)
     for (size_t i = 0; i < n && !d->err; i++) {
         int v  = sym_value(src[i]);
         int rc = v >= 0 ? dec_symbol(d, (unsigned)v)
-               : d->hdr == MARK && d->need ? B64Z_E_CHECK   /* in a trailer */
+               : d->hdr >= IN_LENGTH && d->need ? B64Z_E_CHECK  /* in a trailer */
                : B64Z_E_CHAR;
         if (rc && !d->err)
             d->err = (int8_t)rc;
@@ -454,11 +491,11 @@ int b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n)
 int b64z_decoder_finish(struct b64z_decoder *d)
 {
     dec_flush(d);
-    if (!d->err && d->hdr == MARK && d->need)   /* trailer cut short */
+    if (!d->err && d->hdr >= IN_LENGTH && d->need)  /* trailer cut short */
         d->err = B64Z_E_CHECK;
-    else if (!d->err && d->need)                /* inside a token */
+    else if (!d->err && d->need)                    /* inside a token */
         d->err = B64Z_E_TRUNC;
-    else if (!d->err && d->hdr != MARK)         /* between tokens, no trailer */
+    else if (!d->err && d->hdr != IN_CHECKSUM)      /* between tokens, no trailer */
         d->err = B64Z_E_NOCHECK;
     return d->err;
 }

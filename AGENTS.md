@@ -40,7 +40,10 @@ Before pushing:
 - Run `make check-32` if you touch types, structs or anything that counts bytes.
 - The library must build warning-free with `-std=c99 -Wall -Wextra -Wpedantic
   -Wconversion`, which includes sign conversions. Check C11 and C17 too if you touch
-  the header.
+  the header, and add `-Werror` and `-m32`: the Makefile doesn't use `-Werror`,
+  so `make check-32` passes with warnings. The length-field macro once compared a
+  32-bit `size_t` with `1ull << 35`, which `-Wtype-limits` flags in every file
+  including the header; only the PowerPC cross-build's `-Werror` caught it.
 - For format or bit-manipulation changes, also run the big-endian checks described
   under Portability in `README.md` (PowerPC and s390x under QEMU).
 
@@ -61,9 +64,14 @@ Before pushing:
 - **The reference encoder in `test.c` is the spec.** Brute-force output must match
   it byte for byte. If the format changes, change the reference encoder
   independently of the library, don't copy library code into it.
-- **The decoder keeps no running byte count.** It keeps only ring indices and a
-  history count that stops at the window size. An earlier `size_t` counter wrapped
-  after 4 GiB on 32-bit targets and rejected valid streams; this was reproduced.
+- **Byte counts are `uint64_t`, never `size_t`.** An earlier `size_t` counter in
+  the decoder wrapped after 4 GiB on 32-bit targets and rejected valid streams;
+  this was reproduced. The decoder's ring indices and history count stop at the
+  window size. The trailer's length field needs each stream's byte count, so
+  both coders keep one as `uint64_t` (8 B each), which can't wrap in practice:
+  2⁶⁴ bytes is 584 years at 1 GB/s. A stream longer than that would fail with
+  `B64Z_E_LENGTH`, never decode wrongly. The 4.5 GiB test covers a count past
+  2³² on a 32-bit build.
 - **Configuration that changes struct layout must be part of the symbol names.**
   `B64Z_HASH_BITS` and `B64Z_ENC_BUF` are pasted into the encoder function names
   through `B64Z_ABI()`, so mismatched builds fail to link instead of corrupting
@@ -77,16 +85,21 @@ Before pushing:
   format error, everything decoded before it has already been delivered. A failed
   callback is never called again.
 - **Every stream ends with a trailer, and streams can be joined.** Each stream,
-  even an empty one, ends with `=` and a 4-symbol CRC-24/OpenPGP of its own
-  decoded bytes. The decoder compares it a symbol at a time. Input that doesn't
+  even an empty one, ends with `=`, its decoded length (5 bits per symbol, low
+  first, bit 5 = more follow, shortest form) and a 4-symbol CRC-24/OpenPGP of its
+  decoded bytes followed by the length symbols. The decoder compares the length
+  and then the CRC a symbol at a time; a length symbol that differs is
+  `B64Z_E_LENGTH`, at the owner's request. It checks the length by shifting its
+  count down 5 bits per symbol, which leaves it 0 for the next stream and needs
+  no accumulator, and why the field is low-first. Input that doesn't
   end right after a trailer gets an error for where it stopped, at the owner's
   request: `B64Z_E_TRUNC` inside a token, `B64Z_E_NOCHECK` cleanly between tokens
   with no trailer, `B64Z_E_CHECK` inside a trailer. After a trailer's `=`,
-  anything wrong with it is `B64Z_E_CHECK`, even a character outside the
-  alphabet. A stream cut exactly between two tokens can't be told from one with
+  anything wrong with it except a mismatched length is `B64Z_E_CHECK`, even a
+  character outside the alphabet. A stream cut exactly between two tokens can't be told from one with
   no trailer, and gets `B64Z_E_NOCHECK`.
-  Whatever follows a trailer is another stream: both sides reset the CRC, and
-  nothing else. The window runs on, so writing after `finish` produces copies
+  Whatever follows a trailer is another stream: both sides reset the CRC and the
+  byte count, and nothing else. The window runs on, so writing after `finish` produces copies
   reaching into the previous stream, and the decoder's history is never reset.
   The owner asked for both write-after-`finish` and concatenation. Decoded bytes
   reach the callback before their trailer is checked; the docs say to treat them
@@ -163,8 +176,9 @@ Before pushing:
   through the 32-bit CLI (`-c | -d`) and compares input and output checksums. The
   data alternates 1–8 random bytes (values 0–15) with copies of 3–75 bytes from
   1–256 back, so copies and long copies occur everywhere, including across the
-  4 GiB mark. Last run with the CRC-24 trailer, on `experiment/crc24`: identical,
-  79 s (70 s on `main`'s commit `94c0c26`, before the trailer).
+  4 GiB mark. Last run with the length field in the trailer, on
+  `experiment/crc24`: identical, 87 s, ending in the length field `gggggwE`
+  (70 s on `main`'s commit `94c0c26`, before the trailer).
   Re-run it after any change to the format or the decoder's counters.
 
 ## Environment quirks seen in this container
@@ -177,7 +191,7 @@ Before pushing:
   it before `make check-32`. That target's toolchain check catches a half-installed
   setup.
 - AddressSanitizer does not run under QEMU user-mode emulation; use UBSan there.
-  UBSan on 32-bit PowerPC needs `-latomic`.
+  UBSan on 32-bit PowerPC needs `-lubsan -latomic` at the end of a static link.
 - clang here has no sanitizer runtime: use `CC=clang make check SAN=`.
 - `cli-check` writes to `/dev/full`, so it expects Linux.
 - This environment's stop hook asks for uncommitted changes to be committed and
@@ -185,20 +199,26 @@ Before pushing:
 
 ## Format history
 
-- **`experiment/crc24`:** `main`'s format plus a mandatory 5-character trailer:
-  `=` and the CRC-24/OpenPGP (RFC 4880) of the decoded bytes in 4 symbols, high
-  first. Streams can be joined: another stream may follow a trailer, with its own
-  CRC but the same window. The owner chose it (option A, mandatory, with a new
-  error code, later two: `B64Z_E_CHECK` and `B64Z_E_NOCHECK`) from checksum options measured on `main`, where 80–90% of
+- **`experiment/crc24`:** `main`'s format plus a mandatory trailer: `=`, the
+  stream's decoded length (5 bits per symbol, low first, bit 5 = more follow) and
+  the CRC-24/OpenPGP (RFC 4880) of the decoded bytes and the length symbols in 4
+  symbols, high first. Streams can be joined: another stream may follow a
+  trailer, with its own length and CRC but the same window. The owner chose the
+  checksum (option A, mandatory, with a new error code; later `B64Z_E_NOCHECK`,
+  then the length field with `B64Z_E_LENGTH`) from checksum options measured on
+  `main`, where 80–90% of
   single-character substitutions and 8–24% of truncations decoded to wrong data
-  without error. Measured against `main` on the same files in one batch: no
-  change in ratio at two decimals; encoder state +8 B at the default
-  (744 → 752), none for brute force; decoder state unchanged (288, the field
-  fits in padding); on 32-bit, encoder 736 → 740 and decoder 276 → 280; code
-  3,352 → 3,892 B at `-Os`; stack +16 B for `b64z_encode`, +48 B for
-  `b64z_decode`. Decompression takes 27% longer on text (192 → 152 MB/s) and
-  17% on binaries (156 → 133 MB/s); the default encoder is up to 10% slower,
-  `ENC_BUF=1024` about 30% (0.28 → 0.37 s on binaries). Undetected corruption: 0
+  without error. Measured against `main` on the same files in one batch, with
+  the length field: no change in ratio at two decimals; encoder state +16 B at
+  the default (744 → 760), +8 for brute force and `ENC_BUF=1024`; decoder
+  288 → 296; on 32-bit, encoder 736 → 748 and decoder 276 → 288; code
+  3,352 → 4,114 B at `-Os`; stack +16 B for `b64z_encode`, +48 B for
+  `b64z_decode` (the length field added none). Decompression takes 35% longer
+  on text (192 → 143 MB/s) and 25% on binaries (156 → 123 MB/s); in the same
+  batch the CRC-only commit `15bc993` took 0.34 s and 0.76 s against 0.35 and
+  0.81, so counting the length is within noise and the rest is the CRC, which
+  an earlier batch measured at 27% and 17%. The default encoder is up to 11%
+  slower, `ENC_BUF=1024` about 30% (0.29 → 0.37 s on binaries). Undetected corruption: 0
   of 240,000 substitutions and 240,000 truncations. The CRC runs a nibble at a
   time through a 16-entry table (64 B of constants). The owner kept it over a
   1 KB byte table, which measured nearly `main`'s decode speed (binaries 0.65 s
