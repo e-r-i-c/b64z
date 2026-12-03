@@ -160,7 +160,7 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
  *         explains why). The default, N=6 (320 extra bytes), compressed
  *         5-6x faster than brute force through the CLI, for 0.2 points
  *         worse ratio on binaries and 1.1 on zero-heavy static libraries.
- *         8 is 5-10% faster for 192 more bytes; 4 compresses about 0.6
+ *         8 is about 10% faster for 192 more bytes; 4 compresses about 0.6
  *         points worse; above 8 gains under 0.1 point.
  *         README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between

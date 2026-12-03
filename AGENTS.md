@@ -159,7 +159,7 @@ Before pushing:
   data alternates 1–8 random bytes (values 0–15) with copies of 3–75 bytes from
   1–256 back, so copies and long copies occur everywhere, including across the
   4 GiB mark. Last run with the CRC-24 trailer, on `experiment/crc24`: identical,
-  82 s (70 s on `main`'s commit `94c0c26`, before the trailer).
+  79 s (70 s on `main`'s commit `94c0c26`, before the trailer).
   Re-run it after any change to the format or the decoder's counters.
 
 ## Environment quirks seen in this container
@@ -183,18 +183,23 @@ Before pushing:
 - **`experiment/crc24`:** `main`'s format plus a mandatory 5-character trailer:
   `=` and the CRC-24/OpenPGP (RFC 4880) of the decoded bytes in 4 symbols, high
   first. Streams can be joined: another stream may follow a trailer, with its own
-  CRC but the same window. The owner chose it (option A, mandatory, with a new error code) from
-  checksum options measured on `main`, where 80–90% of single-character
-  substitutions and 8–24% of truncations decoded to wrong data without error.
-  Measured on the same files in one batch: no change in ratio at two decimals;
-  encoder state +8 B at the default (744 → 752), none for brute force; decoder
-  state unchanged (288, the field fits in padding); on 32-bit, encoder 736 → 740
-  and decoder 276 → 280; code +387 B at `-Os`;
-  stack +16 B for each one-shot call. Decompression 156 → 132 MB/s (−16%), the
-  default encoder under 10% slower, `ENC_BUF=1024` about 30% slower (0.29 → 0.38 s
-  on binaries). Undetected corruption: 0 of 240,000 substitutions and 240,000
-  truncations. The CRC runs a nibble at a time through a 16-entry table (64 B of
-  constants, about 220 MB/s alone); a 1 KB byte table was not tried, for memory.
+  CRC but the same window. The owner chose it (option A, mandatory, with a new
+  error code) from checksum options measured on `main`, where 80–90% of
+  single-character substitutions and 8–24% of truncations decoded to wrong data
+  without error. Measured against `main` on the same files in one batch: no
+  change in ratio at two decimals; encoder state +8 B at the default
+  (744 → 752), none for brute force; decoder state unchanged (288, the field
+  fits in padding); on 32-bit, encoder 736 → 740 and decoder 276 → 280; code
+  3,352 → 3,799 B at `-Os`; stack +16 B for `b64z_encode`, +32 B for
+  `b64z_decode`. Decompression takes 27% longer on text (192 → 152 MB/s) and
+  17% on binaries (156 → 133 MB/s); the default encoder is up to 10% slower,
+  `ENC_BUF=1024` about 30% (0.28 → 0.37 s on binaries). Undetected corruption: 0
+  of 240,000 substitutions and 240,000 truncations. The CRC runs a nibble at a
+  time through a 16-entry table (64 B of constants). The owner kept it over a
+  1 KB byte table, which measured nearly `main`'s decode speed (binaries 0.65 s
+  against 0.64 s on 100 MB, text 0.28 against 0.25) for about 930 B more code.
+  Computing the decoder's CRC per batch in `dec_flush` instead of per byte was
+  slower (1.06 s against 0.73 s): per byte, it overlaps with decoding.
 - **`main`:** single literal bytes, literal runs of 2–21 bytes, and copies of
   3–75 bytes up to 256 back. First symbols 0–39 start copies (`sym[0]` bits 5–2 =
   length code L, bits 1–0 = the top 2 offset bits): L 0–8 is length 3–11 in 2
@@ -273,10 +278,11 @@ Before pushing:
 
 ## Review history
 
-The code has had four adversarial reviews, written in the style of Linus Torvalds
+The code has had five adversarial reviews, written in the style of Linus Torvalds
 at the owner's request. The first two were on the 1–32 / 3–18 format's code, the
-third on the 1–24 / 3–12 format's, the fourth on the current one. All their bugs and nits are fixed, and the
-fixes carried over to the current format:
+third on the 1–24 / 3–12 format's, the fourth on `main`'s current one, and the
+fifth on `experiment/crc24`. All their bugs and nits are fixed, and the fixes
+carried over to the current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
   corrupting memory; a test that couldn't fail; one callback per token; field
@@ -293,5 +299,13 @@ fixes carried over to the current format:
   format constants that nothing checked (now compile-time checks in `b64z.c`);
   comment layout in the decoder; speed claims from a skewed batch; untested
   single-byte header 42; a long copy's bad offset reported one symbol late.
+- **Fifth review** (`experiment/crc24` only): a second `finish`, or a `write`
+  after it, returned `B64Z_OK` but produced a stream every decoder rejected, and
+  concatenated files stopped decoding. The owner chose to support both, as joined
+  streams. Also fixed: the header claiming that on `B64Z_E_CHECK` some byte must
+  be wrong (not if the trailer itself is damaged); no note that a CRC doesn't
+  stop tampering; a decompression cost measured on binaries only (documented as
+  16%; it takes 17% longer on binaries and 27% on text); an enum constant and a shift that assumed a 32-bit `int`; a test helper
+  that faked a trailer and relied on `size_t` wrapping.
 
 Its one remaining design question is open decision 1 above.

@@ -11,7 +11,7 @@ and simple code rather than speed or compression ratio.
   and the one `=`).
 - Every stream ends with a CRC-24 of its data, so the decoder detects corruption and
   truncation.
-- About 3.7 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
+- About 3.8 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
   `b64z.h` to your project.
 
 ## Building
@@ -215,23 +215,25 @@ The library never touches the heap. Figures below are for x86-64 at `-O2`:
 
 | Build | Encoder state | Text | Binaries |
 |---|---|---|---|
-| `HASH_BITS=0`, brute force | 424 B | 44.64%, 1.20 s | 54.09%, 2.42 s |
-| `HASH_BITS=4` | 704 B | 45.27%, 0.26 s | 54.90%, 0.58 s |
-| `HASH_BITS=6` (default) | 752 B | 44.65%, 0.20 s | 54.31%, 0.46 s |
-| `HASH_BITS=8` | 944 B | 44.64%, 0.19 s | 54.26%, 0.43 s |
-| `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 44.64%, 0.15 s | 54.26%, 0.38 s |
+| `HASH_BITS=0`, brute force | 424 B | 44.64%, 1.18 s | 54.09%, 2.32 s |
+| `HASH_BITS=4` | 704 B | 45.27%, 0.25 s | 54.90%, 0.57 s |
+| `HASH_BITS=6` (default) | 752 B | 44.65%, 0.20 s | 54.31%, 0.45 s |
+| `HASH_BITS=8` | 944 B | 44.64%, 0.18 s | 54.26%, 0.41 s |
+| `HASH_BITS=8`, `ENC_BUF=1024` | 1,632 B | 44.64%, 0.16 s | 54.26%, 0.37 s |
 
 The decoder is the same in every build: 288 B of state. Sizes are percentages of
 plain base64 when compressing 10 MB of text (licences and C headers) and 20 MB of
 binaries from `/bin` through the CLI; lower is better. Times are the best of seven
-runs, which vary by about 15%. Decompression runs at about 130 MB/s.
+runs, which vary by about 15%. Decompression runs at about 150 MB/s on the text
+and 130 MB/s on the binaries.
 
 The checksum costs 8 bytes of encoder state (none for brute force or
 `ENC_BUF=1024`, where it fits in padding) and none for the decoder, plus about
-390 bytes of code. Computing it slows decompression by about 16% and the default
-encoder by under 10%, but the fastest build, `ENC_BUF=1024`, by about 30%.
+450 bytes of code. Computing it makes decompression take about 27% longer on the
+text and 17% longer on the binaries. It slows the default encoder by up to 10%,
+but the fastest build, `ENC_BUF=1024`, by about 30%.
 
-- Use `8` for 5–10% more speed, `0` for the smallest encoder, and
+- Use `8` for about 10% more speed, `0` for the smallest encoder, and
   `ENC_BUF=1024` for speed. Tables above 8 bits gain under 0.1 point.
 - Brute force's speed also depends on how the compiler lays out its search loop:
   alignment flags alone have moved it by up to 60%. The hash builds don't show
@@ -242,7 +244,7 @@ encoder by under 10%, but the fastest build, `ENC_BUF=1024`, by about 30%.
   long zero runs: on 10 MB of static libraries (`.a` files), the default gives
   49.80% and brute force 48.69%.
 - Stack: `b64z_encode` uses 1,072 B with the default settings, because it holds an
-  encoder struct. `b64z_decode` uses 448 B. Streaming calls use at most 240 B, plus
+  encoder struct. `b64z_decode` uses 464 B. Streaming calls use at most 240 B, plus
   your callback's stack. For the tightest budget, stream with the structs in static
   memory.
 
