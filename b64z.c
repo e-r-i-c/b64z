@@ -3,19 +3,22 @@
 #include <string.h>
 
 /* The sym[0] code space, in order: copies 0..39, single literal bytes
- * 40..43, literal runs 44..63. MARK, outside it, stands for the '=' that
- * starts a trailer. The decoder's hdr holds IN_LENGTH or IN_CHECKSUM while
- * it reads one, and IN_CHECKSUM, with need 0, once the trailer is over. */
+ * 40..43, literal runs 44..63. MARK, outside it, is the value sym_value()
+ * gives the '=' that starts a trailer. */
 enum {
     LONG_CODE   = B64Z_LONG_COPY - B64Z_MIN_COPY, /* copy length code, sym[2] */
     BYTE_CODE   = B64Z_COPY_CODES,              /* + the byte's top 2 bits     */
     RUN_CODE    = BYTE_CODE + 4,                /* + count - 2                 */
     MARK        = 64,                           /* '='                         */
-    IN_LENGTH   = 64,                           /* decoder: in a length field  */
-    IN_CHECKSUM = 65,                           /* decoder: in a checksum      */
     CRC_SYMS    = 4,                            /* checksum symbols            */
     LENGTH_MAX  = 13                            /* length symbols, at most     */
 };
+
+/* What the decoder's hdr holds besides a token's sym[0]: IN_LENGTH or
+ * IN_CHECKSUM while it reads a trailer's length or checksum, and
+ * IN_CHECKSUM, with need 0, once the trailer is over. Past MARK, so no
+ * state shares a value with a symbol. */
+enum { IN_LENGTH = MARK + 1, IN_CHECKSUM };
 
 /* The format's constants must fill the 64 codes exactly and agree with
  * B64Z_MAX_ENCODED_LEN, which spells its numbers out to stay a plain

@@ -41,11 +41,13 @@ Before pushing:
 - `make check` must pass.
 - Run `make check-32` if you touch types, structs or anything that counts bytes.
 - The library must build warning-free with `-std=c99 -Wall -Wextra -Wpedantic
-  -Wconversion`, which includes sign conversions. Check C11 and C17 too if you touch
-  the header, and add `-Werror` and `-m32`: the Makefile doesn't use `-Werror`,
-  so `make check-32` passes with warnings. The length-field macro once compared a
-  32-bit `size_t` with `1ull << 35`, which `-Wtype-limits` flags in every file
-  including the header; only the PowerPC cross-build's `-Werror` caught it.
+  -Wconversion`, which includes sign conversions. `make check` and `make
+  check-32` enforce this with `-Werror` for every source, the CLI through
+  `abi-check`; plain `make` doesn't, so a newer compiler can't break users'
+  builds. Don't pass `WERROR=` to get a change through. Check C11 and C17 too if
+  you touch the header. Before `-Werror`, `check-32` passed while a length-field
+  macro comparing a 32-bit `size_t` with `1ull << 35` drew `-Wtype-limits`
+  warnings in every file including the header.
 - For format or bit-manipulation changes, also run the big-endian checks described
   under Portability in `README.md` (PowerPC and s390x under QEMU).
 
@@ -348,7 +350,10 @@ carried over to the current format:
   At the owner's request, `B64Z_LENGTH_SYMS` was dropped: the size bound now
   allows for the longest trailer, so it overestimates by up to 12 characters.
   Net effect: code 4,114 → 4,185 B at `-Os`, no change in state or stack.
-  Not acted on: `make check` doesn't use `-Werror`, so `check-32` passes with
-  warnings (see Build and verify); `MARK` and `IN_LENGTH` share the value 64.
+  Then, at the owner's request: `make check` builds with `-Werror` (`WERROR=`
+  turns it off), and `abi-check` compiles the CLI with it as its own step,
+  then links it against a matching library first. Before that, a compile
+  error would have passed for a refusal to link. The decoder's trailer states
+  got values of their own (65, 66) instead of sharing 64 with `MARK`.
 
 Its one remaining design question is open decision 1 above.

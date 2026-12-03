@@ -240,8 +240,8 @@ struct b64z_decoder {
     uint16_t      acc;     /* literal bits, or a long copy's sym[1]    */
     uint8_t       bits;    /* bits held in acc                         */
     uint8_t       need;    /* symbols left in current token; 0 = header */
-    uint8_t       hdr;     /* header symbol of current token, 64 in
-                              or right after a trailer                 */
+    uint8_t       hdr;     /* header symbol of current token, or 65
+                              or 66 in or right after a trailer        */
     int8_t        err;
     uint16_t      wi;      /* ring write index, 0..WINDOW-1            */
     uint16_t      fl;      /* first ring byte not yet handed to write  */

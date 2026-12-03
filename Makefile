@@ -9,7 +9,10 @@ ALL_CFLAGS  = $(B64Z_CFLAGS) $(CPPFLAGS) $(CFLAGS)
 
 # Sanitizers for make check. Set SAN= for a toolchain without their runtime.
 SAN        ?= -fsanitize=address,undefined
-TEST_CFLAGS = $(ALL_CFLAGS) $(SAN) -g
+# make check treats warnings as errors; plain make doesn't, so a newer
+# compiler's warnings never break a user's build. Set WERROR= to allow them.
+WERROR     ?= -Werror
+TEST_CFLAGS = $(ALL_CFLAGS) $(WERROR) $(SAN) -g
 
 all: b64z
 b64z: b64z_cli.c b64z.c b64z.h
@@ -38,13 +41,19 @@ config-check:
 	echo "config-check: $(words $(CONFIGS)) more configurations passed"
 
 # A caller built with different B64Z_HASH_BITS than the library must not link.
-# Both settings are explicit so user CPPFLAGS cannot make them match.
+# Both settings are explicit so user CPPFLAGS cannot make them match. The
+# files compile first, as steps of their own, and the caller must link with
+# a matching library, so only the mismatch can make the last link fail. This
+# is also where the CLI compiles with $(WERROR).
 abi-check:
-	@$(CC) $(B64Z_CFLAGS) $(CFLAGS) -DB64Z_HASH_BITS=0 -c -o abi-lib.o b64z.c
-	@if $(CC) $(B64Z_CFLAGS) $(CFLAGS) -DB64Z_HASH_BITS=8 $(LDFLAGS) \
-		-o abi-bad b64z_cli.c abi-lib.o 2>/dev/null; then \
-		echo "abi-check: FAIL, mismatched build linked"; rm -f abi-lib.o abi-bad; exit 1; \
-	fi; rm -f abi-lib.o; echo "abi-check: mismatched build refused to link"
+	@$(CC) $(B64Z_CFLAGS) $(WERROR) $(CFLAGS) -DB64Z_HASH_BITS=0 -c -o abi-lib.o b64z.c
+	@$(CC) $(B64Z_CFLAGS) $(WERROR) $(CFLAGS) -DB64Z_HASH_BITS=8 -c -o abi-lib8.o b64z.c
+	@$(CC) $(B64Z_CFLAGS) $(WERROR) $(CFLAGS) -DB64Z_HASH_BITS=8 -c -o abi-cli.o b64z_cli.c
+	@$(CC) $(CFLAGS) $(LDFLAGS) -o abi-ok abi-cli.o abi-lib8.o || \
+		{ echo "abi-check: FAIL, matching build didn't link"; rm -f abi-*.o abi-ok; exit 1; }
+	@if $(CC) $(CFLAGS) $(LDFLAGS) -o abi-bad abi-cli.o abi-lib.o 2>/dev/null; then \
+		echo "abi-check: FAIL, mismatched build linked"; rm -f abi-*.o abi-bad; exit 1; \
+	fi; rm -f abi-*.o abi-ok; echo "abi-check: matching build linked, mismatched one refused"
 
 # The CLI must print its version, end its output with a newline, round-trip
 # through a pipe, decode concatenated outputs as one, and tell read errors,
@@ -70,7 +79,7 @@ cli-check: b64z
 # hold. Skips itself where size_t is wider, so it runs under check-32.
 # No sanitizers: it decodes 8 GiB, which takes about a minute.
 wrap-check: test.c b64z.c b64z.h
-	@$(CC) $(ALL_CFLAGS) -DTEST_WRAP $(LDFLAGS) -o test-wrap test.c b64z.c
+	@$(CC) $(ALL_CFLAGS) $(WERROR) -DTEST_WRAP $(LDFLAGS) -o test-wrap test.c b64z.c
 	@./test-wrap
 
 # Run all of make check as a 32-bit (-m32) build. Needs a 32-bit toolchain,
@@ -85,6 +94,6 @@ check-32:
 	@$(MAKE) check CFLAGS="$(CFLAGS) -m32"; rc=$$?; $(MAKE) -s clean; exit $$rc
 
 clean:
-	rm -f b64z test test-brute test-cfg test-wrap abi-bad *.o
+	rm -f b64z test test-brute test-cfg test-wrap abi-ok abi-bad *.o
 
 .PHONY: all check check-32 config-check abi-check cli-check wrap-check clean

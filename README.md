@@ -24,7 +24,9 @@ make check-32    # all of make check as a 32-bit build
 ```
 
 The flags the code needs (`-std=c99` and the warnings) are always applied; your
-`CPPFLAGS`, `CFLAGS` and `LDFLAGS` are added to them.
+`CPPFLAGS`, `CFLAGS` and `LDFLAGS` are added to them. `make check` also treats
+warnings as errors, and plain `make` doesn't, so a newer compiler's warnings
+can't break your build. `make check WERROR=` allows them.
 
 ## Command line
 
