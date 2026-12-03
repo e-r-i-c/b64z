@@ -39,10 +39,10 @@ can't break your build. `make check WERROR=` allows them.
 The CLI streams in fixed memory. Encoded output ends with a newline, and decoding
 skips CR and LF, so line-wrapped input works. Read errors, write errors and bad input
 are reported separately, with exit status 1. On bad input, everything decoded before
-the error has already been written. A checksum mismatch is found only at the end of
-a stream, after its output has been written, so that output may be wrong: decode to
-a temporary file and keep it only if `b64z -d` succeeds. Encoded files can be
-concatenated: `cat a.b64z b.b64z | ./b64z -d` decodes both, one after the other.
+the error has already been written. A wrong length or checksum is found only at the
+end of a stream, after its output has been written, so that output may be wrong:
+decode to a temporary file and keep it only if `b64z -d` succeeds. Encoded files can
+be concatenated: `cat a.b64z b.b64z | ./b64z -d` decodes both, one after the other.
 
 ## Library API
 
@@ -70,8 +70,8 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
 
 - On `B64Z_E_SPACE` the length out-parameter holds the size needed, so
   `b64z_encode(src, n, NULL, 0, &len)` measures without writing. On a format error,
-  `b64z_decode` reports how many bytes decoded before it. On `B64Z_E_CHECK`, that is
-  all of them, and they can't be trusted.
+  `b64z_decode` reports how many bytes decoded before it. On `B64Z_E_CHECK` and
+  `B64Z_E_LENGTH`, that is all of them, and they can't be trusted.
 - `b64z_decoded_len()` validates a stream and reports its length without a buffer,
   but it is a full decode. Don't call it just to size a buffer.
 - A length that doesn't fit in a `size_t` gives `B64Z_E_SPACE` with the length set
@@ -125,10 +125,10 @@ buffer fills and at the end of each `write` or `finish`.
 | Code | Encode | Decode | Meaning |
 |---|:-:|:-:|---|
 | `B64Z_OK` (0) | ✓ | ✓ | Success |
-| `B64Z_E_SPACE` | ✓ | ✓ | One-shot only: destination too small; the length out-parameter holds the size needed |
+| `B64Z_E_SPACE` | ✓ | ✓ | One-shot only: destination too small; the length out-parameter holds the size needed, or `SIZE_MAX` if that doesn't fit in a `size_t` |
 | `B64Z_E_WRITE` | ✓ | ✓ | Streaming only: the write callback returned nonzero |
 | `B64Z_E_CHAR` | | ✓ | Character outside the base64 alphabet |
-| `B64Z_E_TRUNC` | | ✓ | Input ends in the middle of a token: it was cut off |
+| `B64Z_E_TRUNC` | | ✓ | A token is cut short, by the end of the input or by a `=` |
 | `B64Z_E_OFFSET` | | ✓ | A copy points before the start of the output |
 | `B64Z_E_PAD` | | ✓ | Nonzero padding bits after a literal run |
 | `B64Z_E_CHECK` | | ✓ | The trailer is wrong, cut short or malformed |
@@ -140,7 +140,8 @@ valid. The decoder's other errors are all about the input.
 
 Input that stops early gives one of three errors, by where it stops: inside a token
 (`B64Z_E_TRUNC`), cleanly between tokens with no trailer (`B64Z_E_NOCHECK`), or
-after a trailer's `=` (`B64Z_E_CHECK`). Once the `=` has appeared, anything wrong
+after a trailer's `=` (`B64Z_E_CHECK`). A `=` inside a token also cuts it short,
+and gives `B64Z_E_TRUNC` too. Once the `=` has appeared, anything wrong
 with the trailer is `B64Z_E_CHECK`, including a character outside the alphabet,
 except a length that doesn't match, which is `B64Z_E_LENGTH`. The length is checked
 first, a symbol at a time, so a stream that lost or gained bytes gets

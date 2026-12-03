@@ -83,7 +83,7 @@ const char *b64z_strerror(int err)
     case B64Z_OK:       return "success";
     case B64Z_E_SPACE:  return "destination buffer too small";
     case B64Z_E_CHAR:   return "invalid character in input";
-    case B64Z_E_TRUNC:  return "input ends in the middle of a token";
+    case B64Z_E_TRUNC:  return "token cut short by the end of input or a '='";
     case B64Z_E_OFFSET: return "copy reaches before the start of the output";
     case B64Z_E_PAD:    return "nonzero padding bits after a literal run";
     case B64Z_E_WRITE:  return "write callback failed";

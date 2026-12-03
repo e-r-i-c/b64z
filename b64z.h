@@ -67,9 +67,10 @@
 
 enum {
     B64Z_OK       =  0,
-    B64Z_E_SPACE  = -1, /* dst too small; *out_len holds the size needed  */
+    B64Z_E_SPACE  = -1, /* dst too small; *out_len holds the size needed,
+                           or SIZE_MAX if it doesn't fit in a size_t      */
     B64Z_E_CHAR   = -2, /* character outside the alphabet                 */
-    B64Z_E_TRUNC  = -3, /* stream ends in the middle of a token           */
+    B64Z_E_TRUNC  = -3, /* a token cut short, by the end or by a '='      */
     B64Z_E_OFFSET = -4, /* copy reaches back before the start of output   */
     B64Z_E_PAD    = -5, /* nonzero padding bits after a literal run       */
     B64Z_E_WRITE  = -6, /* the write callback reported failure            */
@@ -129,11 +130,10 @@ int b64z_encode(const uint8_t *src, size_t n,
 
 /* Decompress src[0..n) into dst (cap bytes). *out_len always receives the
  * number of bytes decoded, up to SIZE_MAX: the full length on B64Z_OK and
- * B64Z_E_SPACE, or,
- * on a format error, how many bytes decoded before the bad character (the
- * first cap of them are in dst). On B64Z_E_CHECK and B64Z_E_LENGTH, that is
- * every byte before the trailer that failed. Any of them may be wrong, or
- * none, if the damage is in the trailer itself. */
+ * B64Z_E_SPACE, or, on a format error, how many bytes decoded before the
+ * bad character (the first cap of them are in dst). On B64Z_E_CHECK and
+ * B64Z_E_LENGTH, that is every byte before the trailer that failed. Any of
+ * them may be wrong, or none, if the damage is in the trailer itself. */
 int b64z_decode(const char *src, size_t n,
                 uint8_t *dst, size_t cap, size_t *out_len);
 
@@ -283,6 +283,7 @@ int  b64z_decoder_finish(struct b64z_decoder *d);  /* checks input ended after a
 /* How b64z_decoder_finish tells the ways a stream can end apart:
  *   B64Z_OK         right after a trailer that matched.
  *   B64Z_E_TRUNC    in the middle of a token: the stream was cut off.
+ *                   _write returns it too for a '=' inside a token.
  *   B64Z_E_NOCHECK  cleanly between tokens, with no trailer: a stream
  *                   whose trailer is missing, or (indistinguishably) one
  *                   cut exactly between two tokens.

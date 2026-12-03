@@ -240,50 +240,10 @@ static void roundtrip(size_t n)
     CHECK(s.len == n && memcmp(src, dec, n) == 0);
 }
 
-#ifdef TEST_WRAP
-/* Built by make wrap-check, instead of the suite. A valid stream of
- * 4,294,967,326 bytes of 'A': a literal byte, 57,266,231 copies of 75 bytes
- * at offset 1, and its trailer, computed with a bitwise CRC outside the
- * library. Where size_t is 32 bits its length doesn't fit, and the one-shot
- * calls must say so rather than wrap: a wrapped count once made
- * b64z_decode return B64Z_OK with length 100. A format error would be
- * reported first, so B64Z_E_SPACE also shows the stream is valid. */
-static int wrap_test(void)
-{
-#if SIZE_MAX > 0xFFFFFFFF
-    printf("wrap test: skipped, size_t is wider than 32 bits\n");
-    return 0;
-#else
-    static const char trailer[] = "=+gggggEwuVJ";
-    size_t copies = 57266231, n = 2 + 3 * copies + sizeof trailer - 1, len;
-    uint8_t out[100];
-    char *s = malloc(n);
-
-    if (!s) {
-        printf("wrap test: out of memory\n");
-        return 1;
-    }
-    memcpy(s, "pB", 2);
-    for (size_t k = 0; k < copies; k++)
-        memcpy(s + 2 + 3 * k, "kA/", 3);
-    memcpy(s + 2 + 3 * copies, trailer, sizeof trailer - 1);
-    CHECK(b64z_decode(s, n, out, sizeof out, &len) == B64Z_E_SPACE && len == SIZE_MAX);
-    CHECK(b64z_decoded_len(s, n, &len) == B64Z_E_SPACE && len == SIZE_MAX);
-    free(s);
-    printf(fails ? "wrap test: %d failures\n" : "wrap test: passed\n", fails);
-    return fails != 0;
-#endif
-}
-#endif
-
 int main(void)
 {
     char out[64];
     size_t len;
-
-#ifdef TEST_WRAP
-    return wrap_test();
-#endif
 
     printf("sizeof encoder %zu, decoder %zu\n",
            sizeof(struct b64z_encoder), sizeof(struct b64z_decoder));

@@ -20,6 +20,7 @@ memory cost and report it alongside its gains.
 | `b64z.c` | The whole library: streaming encoder and decoder, plus one-shot wrappers |
 | `b64z_cli.c` | `b64z -c` / `-d` / `-V` CLI; streams through a fixed 4 KB buffer |
 | `test.c` | The test suite, including an independent reference encoder |
+| `test_wrap.c` | `make wrap-check`: a 4 GiB one-shot decode, run on 32-bit builds |
 | `Makefile` | Build, `check`, `check-32`, configuration, link-mismatch, CLI and wrap checks |
 | `README.md` | Format, API, options, measured memory and performance, portability |
 
@@ -103,7 +104,7 @@ Before pushing:
   count down 5 bits per symbol, which leaves it 0 for the next stream and needs
   no accumulator, and why the field is low-first. Input that doesn't
   end right after a trailer gets an error for where it stopped, at the owner's
-  request: `B64Z_E_TRUNC` inside a token, `B64Z_E_NOCHECK` cleanly between tokens
+  request: `B64Z_E_TRUNC` inside a token (as is a `=` there), `B64Z_E_NOCHECK` cleanly between tokens
   with no trailer, `B64Z_E_CHECK` inside a trailer. After a trailer's `=`,
   anything wrong with it except a mismatched length is `B64Z_E_CHECK`, even a
   character outside the alphabet. A stream cut exactly between two tokens can't be told from one with
@@ -313,10 +314,10 @@ Before pushing:
 
 ## Review history
 
-The code has had six adversarial reviews, written in the style of Linus Torvalds
+The code has had seven adversarial reviews, written in the style of Linus Torvalds
 at the owner's request. The first two were on the 1–32 / 3–18 format's code, the
 third on the 1–24 / 3–12 format's, the fourth on `main`'s current one, and the
-fifth and sixth on `experiment/crc24`. All their bugs and nits are fixed, and the fixes
+fifth to seventh on `experiment/crc24`. All their bugs and nits are fixed, and the fixes
 carried over to the current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
@@ -355,5 +356,15 @@ carried over to the current format:
   then links it against a matching library first. Before that, a compile
   error would have passed for a refusal to link. The decoder's trailer states
   got values of their own (65, 66) instead of sharing 64 with `MARK`.
+- **Seventh review** (`experiment/crc24`): found no code bugs. A fuzz of 30,000
+  corrupted streams (a third of them joined) gave the same error, length and
+  bytes one-shot and in random chunks, and accepted wrong data only when cut
+  exactly between joined streams, the documented limitation. Fixed: the
+  `B64Z_E_TRUNC` message said the input ended when a `=` inside a token cut it
+  short, and no document said a `=` could do that; documents that still named
+  only the checksum where a wrong length applies too; `B64Z_E_SPACE`'s
+  `SIZE_MAX` meaning missing from the errors table and the enum; a mangled
+  header comment; the wrap test compiled into the whole suite behind an early
+  `return` (now `test_wrap.c`).
 
 Its one remaining design question is open decision 1 above.

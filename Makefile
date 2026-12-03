@@ -65,7 +65,7 @@ cli-check: b64z
 	 printf 'hello' | ./b64z -c | ./b64z -d | grep -qx 'hello' && \
 	 { printf 'hello' | ./b64z -c; printf 'world' | ./b64z -c; } | ./b64z -d | grep -qx 'helloworld' && \
 	 printf 'sAAB' | ./b64z -d 2>&1 >/dev/null | grep -q 'padding' && \
-	 printf 'sAA' | ./b64z -d 2>&1 >/dev/null | grep -q 'middle of a token' && \
+	 printf 'sAA' | ./b64z -d 2>&1 >/dev/null | grep -q 'cut short' && \
 	 printf 'pB' | ./b64z -d 2>&1 >/dev/null | grep -q 'without a checksum' && \
 	 printf 'pB=BW385' | ./b64z -d 2>&1 >/dev/null | grep -q 'checksum mismatch' && \
 	 printf 'pB=BW3' | ./b64z -d 2>&1 >/dev/null | grep -q 'checksum mismatch' && \
@@ -78,8 +78,8 @@ cli-check: b64z
 # The one-shot calls on a 4 GiB stream, whose length a 32-bit size_t can't
 # hold. Skips itself where size_t is wider, so it runs under check-32.
 # No sanitizers: it decodes 8 GiB, which takes about a minute.
-wrap-check: test.c b64z.c b64z.h
-	@$(CC) $(ALL_CFLAGS) $(WERROR) -DTEST_WRAP $(LDFLAGS) -o test-wrap test.c b64z.c
+wrap-check: test_wrap.c b64z.c b64z.h
+	@$(CC) $(ALL_CFLAGS) $(WERROR) $(LDFLAGS) -o test-wrap test_wrap.c b64z.c
 	@./test-wrap
 
 # Run all of make check as a 32-bit (-m32) build. Needs a 32-bit toolchain,
