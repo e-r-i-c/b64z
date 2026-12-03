@@ -11,7 +11,8 @@ and simple code rather than speed or compression ratio.
   and the one `=`).
 - Every stream ends with its length and a CRC-24 of its data, so the decoder detects
   corruption and truncation.
-- About 4.2 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
+- Under 4 KB of code and constants at `-Os`: 3.0 KB on Cortex-M3, 3.4 KB on
+  x86-64. All in one `.c` file. To use it, add `b64z.c` and
   `b64z.h` to your project.
 
 ## Building
@@ -274,7 +275,7 @@ and 125 MB/s on the binaries.
 
 The trailer costs 16 bytes of encoder state (8 for brute force and
 `ENC_BUF=1024`, where the checksum fits in padding) and 8 for the decoder, plus
-about 760 bytes of code. Computing the checksum makes decompression take about
+about 800 bytes of code and constants. Computing the checksum makes decompression take about
 35% longer on the text and 25% longer on the binaries; counting the length costs
 too little to measure. It slows the default encoder by up to 11%, but the fastest
 build, `ENC_BUF=1024`, by about 30%.
@@ -289,6 +290,11 @@ build, `ENC_BUF=1024`, by about 30%.
   input slow the encoder toward brute-force speed. The gap is widest on data with
   long zero runs: on 10 MB of static libraries (`.a` files), the default gives
   49.80% and brute force 48.69%.
+- Code size at `-Os`, counting code and constant data but not unwind tables
+  (`.eh_frame`), which C doesn't need: 3,378 B on x86-64 and 3,530 B on 32-bit x86
+  with GCC 13.3; 2,924 B on Cortex-M0, 2,978 B on Cortex-M3 and 3,662 B on RISC-V
+  (rv32imc) with clang 18.1. On x86, compilers add about 800 B of unwind tables
+  unless built with `-fno-asynchronous-unwind-tables`.
 - Stack: `b64z_encode` uses 1,072 B with the default settings, because it holds an
   encoder struct. `b64z_decode` uses 480 B. Streaming calls use at most 240 B, plus
   your callback's stack. For the tightest budget, stream with the structs in static

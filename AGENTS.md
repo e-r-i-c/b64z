@@ -179,6 +179,15 @@ Before pushing:
   before blaming a change for a brute-force slowdown.
 - **Static libraries** (zero-heavy, for run-length behaviour):
   `cat /usr/lib/x86_64-linux-gnu/*.a | head -c 10000000 > obj10m`.
+- **Code size:** `.text` plus every `.rodata*` section at `-Os`, built with
+  `-fno-asynchronous-unwind-tables`. Don't use `size`'s "text" column: it counts
+  `.eh_frame` too, about 800 B on x86-64. Figures in this file's history up to
+  4,194 B were measured that way; the same build is 3,378 B without them. The
+  cross targets are measured with `clang --target=thumbv7m-none-eabi
+  -mcpu=cortex-m3` (and `thumbv6m`/`cortex-m0`, `riscv32-unknown-elf
+  -march=rv32imc`), `-ffreestanding`, and a stub `string.h` declaring `memcpy`
+  and `memmove`; `llvm-size -A` gives the sections. On this basis `main` is
+  2,576 B on x86-64, 2,186 B on Cortex-M3 and 2,776 B on RISC-V.
 - **Heap:** `valgrind` for the allocation count. Without the CLI's glibc stdio, the
   library makes no allocations.
 - **Stack:** GCC's `-fcallgraph-info=su` for the static worst case, confirmed by
