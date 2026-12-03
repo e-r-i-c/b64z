@@ -78,8 +78,13 @@ Before pushing:
   callback is never called again.
 - **Every stream ends with a trailer, and streams can be joined.** Each stream,
   even an empty one, ends with `=` and a 4-symbol CRC-24/OpenPGP of its own
-  decoded bytes. The decoder compares it a symbol at a time (`B64Z_E_CHECK`) and
-  reports input that doesn't end right after a trailer as `B64Z_E_TRUNC`.
+  decoded bytes. The decoder compares it a symbol at a time. Input that doesn't
+  end right after a trailer gets an error for where it stopped, at the owner's
+  request: `B64Z_E_TRUNC` inside a token, `B64Z_E_NOCHECK` cleanly between tokens
+  with no trailer, `B64Z_E_CHECK` inside a trailer. After a trailer's `=`,
+  anything wrong with it is `B64Z_E_CHECK`, even a character outside the
+  alphabet. A stream cut exactly between two tokens can't be told from one with
+  no trailer, and gets `B64Z_E_NOCHECK`.
   Whatever follows a trailer is another stream: both sides reset the CRC, and
   nothing else. The window runs on, so writing after `finish` produces copies
   reaching into the previous stream, and the decoder's history is never reset.
@@ -184,13 +189,13 @@ Before pushing:
   `=` and the CRC-24/OpenPGP (RFC 4880) of the decoded bytes in 4 symbols, high
   first. Streams can be joined: another stream may follow a trailer, with its own
   CRC but the same window. The owner chose it (option A, mandatory, with a new
-  error code) from checksum options measured on `main`, where 80–90% of
+  error code, later two: `B64Z_E_CHECK` and `B64Z_E_NOCHECK`) from checksum options measured on `main`, where 80–90% of
   single-character substitutions and 8–24% of truncations decoded to wrong data
   without error. Measured against `main` on the same files in one batch: no
   change in ratio at two decimals; encoder state +8 B at the default
   (744 → 752), none for brute force; decoder state unchanged (288, the field
   fits in padding); on 32-bit, encoder 736 → 740 and decoder 276 → 280; code
-  3,352 → 3,799 B at `-Os`; stack +16 B for `b64z_encode`, +32 B for
+  3,352 → 3,892 B at `-Os`; stack +16 B for `b64z_encode`, +48 B for
   `b64z_decode`. Decompression takes 27% longer on text (192 → 152 MB/s) and
   17% on binaries (156 → 133 MB/s); the default encoder is up to 10% slower,
   `ENC_BUF=1024` about 30% (0.28 → 0.37 s on binaries). Undetected corruption: 0
@@ -240,7 +245,7 @@ Before pushing:
 - **No two of these formats are compatible.** Streams carry no version, so a
   decoder of one format misreads another's streams (see open decision 1). The
   trailer makes this safer in one direction: a stream from an earlier format has
-  no `=`, so a trailer decoder ends it with `B64Z_E_TRUNC` (after delivering
+  no `=`, so a trailer decoder ends it with `B64Z_E_NOCHECK` (after delivering
   whatever it decoded), instead of accepting it.
 - **Branches:** `main` and `experiment/crc24`, which is unmerged; the owner
   decides whether it goes in. The owner had both earlier experiment branches

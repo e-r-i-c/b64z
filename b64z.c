@@ -68,11 +68,12 @@ const char *b64z_strerror(int err)
     case B64Z_OK:       return "success";
     case B64Z_E_SPACE:  return "destination buffer too small";
     case B64Z_E_CHAR:   return "invalid character in input";
-    case B64Z_E_TRUNC:  return "input ends before the end of the stream";
+    case B64Z_E_TRUNC:  return "input ends in the middle of a token";
     case B64Z_E_OFFSET: return "copy reaches before the start of the output";
     case B64Z_E_PAD:    return "nonzero padding bits after a literal run";
     case B64Z_E_WRITE:  return "write callback failed";
-    case B64Z_E_CHECK:  return "checksum mismatch, stream is corrupt";
+    case B64Z_E_CHECK:  return "checksum mismatch or malformed trailer";
+    case B64Z_E_NOCHECK: return "input ends without a checksum trailer";
     }
     return "unknown error";
 }
@@ -440,7 +441,9 @@ int b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n)
 {
     for (size_t i = 0; i < n && !d->err; i++) {
         int v  = sym_value(src[i]);
-        int rc = v < 0 ? B64Z_E_CHAR : dec_symbol(d, (unsigned)v);
+        int rc = v >= 0 ? dec_symbol(d, (unsigned)v)
+               : d->hdr == MARK && d->need ? B64Z_E_CHECK   /* in a trailer */
+               : B64Z_E_CHAR;
         if (rc && !d->err)
             d->err = (int8_t)rc;
     }
@@ -451,8 +454,12 @@ int b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n)
 int b64z_decoder_finish(struct b64z_decoder *d)
 {
     dec_flush(d);
-    if (!d->err && (d->hdr != MARK || d->need))
+    if (!d->err && d->hdr == MARK && d->need)   /* trailer cut short */
+        d->err = B64Z_E_CHECK;
+    else if (!d->err && d->need)                /* inside a token */
         d->err = B64Z_E_TRUNC;
+    else if (!d->err && d->hdr != MARK)         /* between tokens, no trailer */
+        d->err = B64Z_E_NOCHECK;
     return d->err;
 }
 

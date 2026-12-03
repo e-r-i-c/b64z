@@ -62,11 +62,12 @@ enum {
     B64Z_OK       =  0,
     B64Z_E_SPACE  = -1, /* dst too small; *out_len holds the size needed  */
     B64Z_E_CHAR   = -2, /* character outside the alphabet                 */
-    B64Z_E_TRUNC  = -3, /* stream ends mid-token or before its trailer    */
+    B64Z_E_TRUNC  = -3, /* stream ends in the middle of a token           */
     B64Z_E_OFFSET = -4, /* copy reaches back before the start of output   */
     B64Z_E_PAD    = -5, /* nonzero padding bits after a literal run       */
     B64Z_E_WRITE  = -6, /* the write callback reported failure            */
-    B64Z_E_CHECK  = -7  /* checksum mismatch: the stream is corrupt       */
+    B64Z_E_CHECK  = -7, /* trailer wrong, cut short or malformed          */
+    B64Z_E_NOCHECK = -8 /* stream ends between tokens, no trailer         */
 };
 
 #define B64Z_MAX_LITERAL 21
@@ -259,5 +260,18 @@ int  b64z_encoder_finish(struct b64z_encoder *e);
 void b64z_decoder_init(struct b64z_decoder *d, b64z_dec_write_fn write, void *ctx);
 int  b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n);
 int  b64z_decoder_finish(struct b64z_decoder *d);  /* checks input ended after a trailer */
+
+/* How b64z_decoder_finish tells the ways a stream can end apart:
+ *   B64Z_OK         right after a trailer that matched.
+ *   B64Z_E_TRUNC    in the middle of a token: the stream was cut off.
+ *   B64Z_E_NOCHECK  cleanly between tokens, with no trailer: a stream with
+ *                   no checksum, such as one from before the trailer
+ *                   existed, or (indistinguishably) one cut exactly
+ *                   between two tokens.
+ *   B64Z_E_CHECK    inside a trailer. Once its '=' has appeared, anything
+ *                   wrong with the trailer is B64Z_E_CHECK: a symbol that
+ *                   doesn't match, a character outside the alphabet, or
+ *                   input ending before all 4 symbols.
+ * Except after B64Z_OK, the bytes delivered are unverified. */
 
 #endif

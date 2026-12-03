@@ -11,7 +11,7 @@ and simple code rather than speed or compression ratio.
   and the one `=`).
 - Every stream ends with a CRC-24 of its data, so the decoder detects corruption and
   truncation.
-- About 3.8 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
+- About 3.9 KB of code at `-Os`, in one `.c` file. To use it, add `b64z.c` and
   `b64z.h` to your project.
 
 ## Building
@@ -93,7 +93,8 @@ b64z_encoder_finish(&e);
 ```
 
 The decoder works the same way: `b64z_decoder_init`, `b64z_decoder_write`, then
-`b64z_decoder_finish`, which reports a stream that ends before its trailer. The
+`b64z_decoder_finish`, which reports how the input ended if not right after a
+trailer (see [Errors](#errors)). The
 encoder's callback (`b64z_enc_write_fn`) receives up to 64 characters per call, and
 the decoder's (`b64z_dec_write_fn`) up to 256 bytes. Both are called when their
 buffer fills and at the end of each `write` or `finish`.
@@ -120,11 +121,20 @@ buffer fills and at the end of each `write` or `finish`.
 | `B64Z_OK` (0) | Success |
 | `B64Z_E_SPACE` | Destination too small; the length out-parameter holds the size needed |
 | `B64Z_E_CHAR` | Character outside the base64 alphabet |
-| `B64Z_E_TRUNC` | Input ends in the middle of a token or before the trailer is complete |
+| `B64Z_E_TRUNC` | Input ends in the middle of a token: it was cut off |
 | `B64Z_E_OFFSET` | A copy points before the start of the output |
 | `B64Z_E_PAD` | Nonzero padding bits after a literal run |
 | `B64Z_E_WRITE` | The write callback returned nonzero |
-| `B64Z_E_CHECK` | The trailer's checksum doesn't match the decoded data |
+| `B64Z_E_CHECK` | The trailer is wrong, cut short or malformed |
+| `B64Z_E_NOCHECK` | Input ends between tokens without a trailer |
+
+Input that stops early gives one of three errors, by where it stops: inside a token
+(`B64Z_E_TRUNC`), cleanly between tokens with no trailer (`B64Z_E_NOCHECK`), or
+after a trailer's `=` (`B64Z_E_CHECK`). Once the `=` has appeared, anything wrong
+with the trailer is `B64Z_E_CHECK`, including a character outside the alphabet.
+`B64Z_E_NOCHECK` is what a stream with no checksum gives, such as one from before
+the trailer existed. A stream cut exactly between two tokens gives it too: the
+decoder can't tell the two apart.
 
 `b64z_strerror(code)` returns a short description, never `NULL`.
 
@@ -244,7 +254,7 @@ but the fastest build, `ENC_BUF=1024`, by about 30%.
   long zero runs: on 10 MB of static libraries (`.a` files), the default gives
   49.80% and brute force 48.69%.
 - Stack: `b64z_encode` uses 1,072 B with the default settings, because it holds an
-  encoder struct. `b64z_decode` uses 464 B. Streaming calls use at most 240 B, plus
+  encoder struct. `b64z_decode` uses 480 B. Streaming calls use at most 240 B, plus
   your callback's stack. For the tightest budget, stream with the structs in static
   memory.
 

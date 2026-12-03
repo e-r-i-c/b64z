@@ -300,29 +300,39 @@ int main(void)
     CHECK(b64z_decoded_len("oQkBA", 5, &len) == B64Z_E_OFFSET); /* found at sym[1] */
 
     /* The trailer: required and checked a symbol at a time. "hello" is a
-     * run of 5, "vaGVsbG8", then "=R/WK". */
+     * run of 5, "vaGVsbG8", then "=R/WK". Input that stops early gives one
+     * of three errors, by where it stops: inside a token (TRUNC), between
+     * tokens with no trailer (NOCHECK) or inside the trailer (CHECK). */
     CHECK(b64z_decoded_len("=twTO", 5, &len) == B64Z_OK && len == 0);
-    CHECK(b64z_decoded_len("", 0, &len) == B64Z_E_TRUNC);
+    CHECK(b64z_decoded_len("", 0, &len) == B64Z_E_NOCHECK);
+    CHECK(b64z_decode("sAAA", 4, dec, sizeof dec, &len) == B64Z_E_NOCHECK && len == 2);
     {
         static const char hello[] = "vaGVsbG8=R/WK";
         char s[16];
         CHECK(encodes_as("hello", 5, "vaGVsbG8"));
-        for (size_t n = 0; n < 13; n++)        /* every proper prefix is cut off */
-            CHECK(b64z_decoded_len(hello, n, &len) == B64Z_E_TRUNC);
+        for (size_t n = 0; n < 13; n++) {      /* every proper prefix fails */
+            int    want = n == 0 || n == 8 ? B64Z_E_NOCHECK : n < 8 ? B64Z_E_TRUNC : B64Z_E_CHECK;
+            size_t got  = n == 0 ? 0 : n <= 8 ? (n - 1) * 6 / 8 : 5;  /* whole bytes */
+            CHECK(b64z_decode(hello, n, dec, sizeof dec, &len) == want && len == got);
+        }
         CHECK(b64z_decoded_len(hello, 13, &len) == B64Z_OK && len == 5);
         for (size_t k = 9; k < 13; k++) {      /* each checksum symbol counts */
             memcpy(s, hello, 13);
             s[k] = s[k] == 'A' ? 'B' : 'A';
             CHECK(b64z_decode(s, 13, dec, sizeof dec, &len) == B64Z_E_CHECK &&
                   len == 5 && memcmp(dec, "hello", 5) == 0);
-            s[k] = '=';
+            s[k] = '=';                        /* malformed: CHECK, not CHAR */
+            CHECK(b64z_decoded_len(s, 13, &len) == B64Z_E_CHECK);
+            s[k] = '!';
             CHECK(b64z_decoded_len(s, 13, &len) == B64Z_E_CHECK);
         }
         memcpy(s, hello, 13);
         s[13] = 'A';                 /* what follows is another stream... */
         CHECK(b64z_decoded_len(s, 14, &len) == B64Z_E_TRUNC);
         s[13] = '=';                 /* ...so it must end with its trailer */
-        CHECK(b64z_decoded_len(s, 14, &len) == B64Z_E_TRUNC);
+        CHECK(b64z_decoded_len(s, 14, &len) == B64Z_E_CHECK);
+        s[13] = '!';                 /* outside a trailer, still a bad char */
+        CHECK(b64z_decoded_len(s, 14, &len) == B64Z_E_CHAR);
         memcpy(s, "vaHVsbG8=R/WK", 13);          /* corrupt data, old trailer */
         CHECK(b64z_decoded_len(s, 13, &len) == B64Z_E_CHECK);
     }
@@ -340,7 +350,8 @@ int main(void)
         b64z_encode((const uint8_t *)"world", 5, s + sl, sizeof s - sl, &wl);
         CHECK(b64z_decode(s, sl + wl, dec, sizeof dec, &len) == B64Z_OK && len == 10 &&
               memcmp(dec, "helloworld", 10) == 0);
-        CHECK(b64z_decoded_len(s, sl + wl - 1, &len) == B64Z_E_TRUNC);
+        CHECK(b64z_decoded_len(s, sl + wl - 1, &len) == B64Z_E_CHECK);  /* trailer cut */
+        CHECK(b64z_decoded_len(s, sl + wl - 5, &len) == B64Z_E_NOCHECK); /* no trailer */
         CHECK(b64z_decoded_len(s, sl, &len) == B64Z_OK && len == 5); /* undetectable cut */
         wl = append(s, sl + wl - 5, "", "helloworld", 10);  /* trailer over both: wrong */
         CHECK(b64z_decode(s, wl, dec, sizeof dec, &len) == B64Z_E_CHECK && len == 10);
@@ -442,7 +453,8 @@ int main(void)
     /* Every error code has its own message. */
     {
         const int codes[] = { B64Z_OK, B64Z_E_SPACE, B64Z_E_CHAR, B64Z_E_TRUNC,
-                              B64Z_E_OFFSET, B64Z_E_PAD, B64Z_E_WRITE, B64Z_E_CHECK };
+                              B64Z_E_OFFSET, B64Z_E_PAD, B64Z_E_WRITE, B64Z_E_CHECK,
+                              B64Z_E_NOCHECK };
         for (size_t a = 0; a < sizeof codes / sizeof *codes; a++) {
             CHECK(strcmp(b64z_strerror(codes[a]), "unknown error") != 0);
             for (size_t b = 0; b < a; b++)
