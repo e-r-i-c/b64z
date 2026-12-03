@@ -186,8 +186,9 @@ Before pushing:
   cross targets are measured with `clang --target=thumbv7m-none-eabi
   -mcpu=cortex-m3` (and `thumbv6m`/`cortex-m0`, `riscv32-unknown-elf
   -march=rv32imc`), `-ffreestanding`, and a stub `string.h` declaring `memcpy`
-  and `memmove`; `llvm-size -A` gives the sections. On this basis `main` is
-  2,576 B on x86-64, 2,186 B on Cortex-M3 and 2,776 B on RISC-V.
+  and `memmove`; `llvm-size -A` gives the sections. On this basis the format
+  before the trailer (commit `c817da9`) was 2,576 B on x86-64, 2,186 B on
+  Cortex-M3 and 2,776 B on RISC-V.
 - **Heap:** `valgrind` for the allocation count. Without the CLI's glibc stdio, the
   library makes no allocations.
 - **Stack:** GCC's `-fcallgraph-info=su` for the static worst case, confirmed by
@@ -196,9 +197,9 @@ Before pushing:
   through the 32-bit CLI (`-c | -d`) and compares input and output checksums. The
   data alternates 1–8 random bytes (values 0–15) with copies of 3–75 bytes from
   1–256 back, so copies and long copies occur everywhere, including across the
-  4 GiB mark. Last run with the length field in the trailer, on
-  `experiment/crc24`: identical, 87 s, ending in the length field `gggggwE`
-  (70 s on `main`'s commit `94c0c26`, before the trailer).
+  4 GiB mark. Last run on the current format, at commit `47a22d8`: identical,
+  87 s, ending in the length field `gggggwE` (70 s at commit `94c0c26`, before
+  the trailer).
   Re-run it after any change to the format or the decoder's counters.
 
 ## Environment quirks seen in this container
@@ -219,20 +220,21 @@ Before pushing:
 
 ## Format history
 
-- **`experiment/crc24`:** `main`'s format plus a mandatory trailer: `=`, the
+- **`main`:** the token format of the entry below plus a mandatory trailer: `=`, the
   stream's decoded length (5 bits per symbol, low first, bit 5 = more follow) and
   the CRC-24/OpenPGP (RFC 4880) of the decoded bytes and the length symbols in 4
   symbols, high first. Streams can be joined: another stream may follow a
   trailer, with its own length and CRC but the same window. The owner chose the
   checksum (option A, mandatory, with a new error code; later `B64Z_E_NOCHECK`,
   then the length field with `B64Z_E_LENGTH`) from checksum options measured on
-  `main`, where 80–90% of
+  the format before it, where 80–90% of
   single-character substitutions and 8–24% of truncations decoded to wrong data
-  without error. Measured against `main` on the same files in one batch, with
-  the length field: no change in ratio at two decimals; encoder state +16 B at
+  without error. It was developed on `experiment/crc24` and fast-forwarded into
+  `main`. Measured against the format before it (commit `c817da9`) on the same
+  files in one batch, with the length field: no change in ratio at two decimals; encoder state +16 B at
   the default (744 → 760), +8 for brute force and `ENC_BUF=1024`; decoder
-  288 → 296; on 32-bit, encoder 736 → 748 and decoder 276 → 288; code
-  3,352 → 4,114 B at `-Os`; stack +16 B for `b64z_encode`, +48 B for
+  288 → 296; on 32-bit, encoder 736 → 748 and decoder 276 → 288; code and
+  constants 2,576 → 3,378 B at `-Os` on x86-64 (see Code size above); stack +16 B for `b64z_encode`, +48 B for
   `b64z_decode` (the length field added none). Decompression takes 35% longer
   on text (192 → 143 MB/s) and 25% on binaries (156 → 123 MB/s); in the same
   batch the CRC-only commit `15bc993` took 0.34 s and 0.76 s against 0.35 and
@@ -241,11 +243,11 @@ Before pushing:
   slower, `ENC_BUF=1024` about 30% (0.29 → 0.37 s on binaries). Undetected corruption: 0
   of 240,000 substitutions and 240,000 truncations. The CRC runs a nibble at a
   time through a 16-entry table (64 B of constants). The owner kept it over a
-  1 KB byte table, which measured nearly `main`'s decode speed (binaries 0.65 s
+  1 KB byte table, which measured nearly the earlier format's decode speed (binaries 0.65 s
   against 0.64 s on 100 MB, text 0.28 against 0.25) for about 930 B more code.
   Computing the decoder's CRC per batch in `dec_flush` instead of per byte was
   slower (1.06 s against 0.73 s): per byte, it overlaps with decoding.
-- **`main`:** single literal bytes, literal runs of 2–21 bytes, and copies of
+- **Before the trailer,** up to commit `c817da9`: single literal bytes, literal runs of 2–21 bytes, and copies of
   3–75 bytes up to 256 back. First symbols 0–39 start copies (`sym[0]` bits 5–2 =
   length code L, bits 1–0 = the top 2 offset bits): L 0–8 is length 3–11 in 2
   symbols, and L 9 is a long copy whose `sym[2]` gives length 12–75. 40–43 are a
@@ -287,9 +289,10 @@ Before pushing:
   trailer makes this safer in one direction: a stream from an earlier format has
   no `=`, so a trailer decoder ends it with `B64Z_E_NOCHECK` (after delivering
   whatever it decoded), instead of accepting it.
-- **Branches:** `main` and `experiment/crc24`, which is unmerged; the owner
-  decides whether it goes in. The owner had both earlier experiment branches
-  deleted:
+- **Branches:** `main`, and `experiment/crc24`, where the trailer was developed.
+  It was fast-forwarded into `main`, so it holds nothing `main` doesn't; the
+  owner decides whether to delete it. The owner had both earlier experiment
+  branches deleted:
   - `experiment/offset-256`, where the 256-back format was developed. It was merged
     into `main` by fast-forward, so nothing was lost.
   - `experiment/literal-codes`, never merged; its last commit was `3304170`. It held a
@@ -325,9 +328,9 @@ Before pushing:
 
 The code has had seven adversarial reviews, written in the style of Linus Torvalds
 at the owner's request. The first two were on the 1–32 / 3–18 format's code, the
-third on the 1–24 / 3–12 format's, the fourth on `main`'s current one, and the
-fifth to seventh on `experiment/crc24`. All their bugs and nits are fixed, and the fixes
-carried over to the current format:
+third on the 1–24 / 3–12 format's, the fourth on the format before the trailer,
+and the fifth to seventh on the trailer, while it was on `experiment/crc24`. All
+their bugs and nits are fixed, and the fixes carried over to the current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
   corrupting memory; a test that couldn't fail; one callback per token; field
@@ -355,7 +358,7 @@ carried over to the current format:
 - **Sixth review** (`experiment/crc24`, after the length field): the one-shot
   calls' `size_t` output count wrapped on 32-bit targets, so a valid stream that
   decodes to over 4 GiB returned `B64Z_OK` with a wrong length; this was
-  reproduced, and is also on `main`. Also fixed: a decoder comment still saying
+  reproduced, and it predated the trailer. Also fixed: a decoder comment still saying
   no byte count was kept; this file claiming a stream past 2⁶⁴ bytes would fail.
   At the owner's request, `B64Z_LENGTH_SYMS` was dropped: the size bound now
   allows for the longest trailer, so it overestimates by up to 12 characters.
