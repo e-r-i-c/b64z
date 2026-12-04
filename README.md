@@ -2,14 +2,14 @@
 
 A tiny LZ77 compressor in the spirit of snappy, whose output is plain text: every
 character is from the base64 alphabet. Written in C99, tuned for small memory use
-and simple code rather than speed or compression ratio.
+and practicality rather than speed or compression ratio.
 
-- Every stream ends with its length and a CRC-24, which the decoder checks.
 - No heap allocation. All state lives in caller-owned structs.
 - Streaming encoder (760 bytes of state) and decoder (296 bytes), or one-shot calls.
   Streams can be up to 2⁶⁴ − 1 bytes long, including over 4 GiB on 32-bit targets.
 - Output can go anywhere base64 can: JSON, logs, email, URLs (after escaping `+`, `/`
   and the one `=`).
+- Every stream ends with its length and a CRC-24, which the decoder checks.
 - Under 4 KB of code and constants at `-Os`: 3.0 KB on Cortex-M3, 3.4 KB on
   x86-64. All in one `.c` file: to use it, add `b64z.c` and `b64z.h` to your
   project.
