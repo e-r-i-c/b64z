@@ -4,15 +4,7 @@ A tiny LZ77 compressor in the spirit of snappy, whose output is plain text: ever
 character is from the base64 alphabet. Written in C99, tuned for small memory use
 and simple code rather than speed or compression ratio.
 
-**Error checking:** every stream ends with a short trailer holding its length and
-a CRC-24 of its data. The decoder checks both, so corrupted or cut-off input gives
-an error rather than wrong output, except by chance about once in 17 million. In
-testing, all 240,000 single-character changes and 240,000 truncations were caught.
-Bytes are passed on as they decode, so treat them as unverified until decoding
-ends without an error. The CRC catches accidents, not tampering, and can't see a
-cut exactly between [joined streams](#joined-streams). See [Errors](#errors) and
-[Format](#format).
-
+- Every stream ends with its length and a CRC-24, which the decoder checks.
 - No heap allocation. All state lives in caller-owned structs.
 - Streaming encoder (760 bytes of state) and decoder (296 bytes), or one-shot calls.
   Streams can be up to 2⁶⁴ − 1 bytes long, including over 4 GiB on 32-bit targets.
