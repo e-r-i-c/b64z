@@ -84,9 +84,9 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
 - `b64z_decoded_len()` validates a stream and reports its length without a buffer,
   but it is a full decode. Don't call it just to size a buffer.
 - A length that doesn't fit in a `size_t` gives `B64Z_E_SPACE` with `enc_len` or
-  `dec_len` set to `SIZE_MAX`, from any of the three calls. Only 32-bit targets get there, but decoding
-  gets there easily: long copies turn 3 characters into 75 bytes, so 172 MB of
-  input can decode to 4 GiB. Stream such input instead.
+  `dec_len` set to `SIZE_MAX`, from any of the three calls. Only 32-bit targets
+  get there, but decoding gets there easily: long copies turn 3 characters into
+  75 bytes, so 172 MB of input can decode to 4 GiB. Stream such input instead.
 
 ### Streaming
 
