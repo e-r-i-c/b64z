@@ -204,10 +204,26 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
  * ratio, so the depth is not a build option. */
 enum { HASH_DEPTH = 16 };
 
+/* Hash of the 3 bytes at p, an index into head[] below 2^B64Z_HASH_BITS.
+ * Three bytes is the shortest copy, so any match of B64Z_MIN_COPY or more
+ * bytes starts with the same 3 bytes and is found under the same hash.
+ *
+ * Multiplicative hashing (Knuth, TAOCP vol. 3, 6.4): the bytes as a 24-bit
+ * number, times 2654435761 (0x9E3779B1, a prime near 2^32 divided by the
+ * golden ratio), mod 2^32. Each input bit affects only the product's bits
+ * at or above its own, so the low bits of the product depend on the low
+ * input bits alone, while the top bits can depend on all of them. The hash
+ * is therefore the top B64Z_HASH_BITS bits. The cast keeps the product
+ * mod 2^32 even where int is wider than 32 bits; without it, the hash
+ * could exceed the table.
+ *
+ * Collisions only cost speed: match_len checks every candidate. Callers
+ * keep p + 2 inside buf: a searched position has at least B64Z_MIN_COPY
+ * bytes of lookahead, and every indexed position lies before one. */
 static unsigned hash3(const uint8_t *p)
 {
     uint32_t v = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
-    return (v * 2654435761u) >> (32 - B64Z_HASH_BITS);
+    return (uint32_t)(v * 2654435761u) >> (32 - B64Z_HASH_BITS);
 }
 
 /* Hash chains. Entries hold stream positions mod 256, so the table never
