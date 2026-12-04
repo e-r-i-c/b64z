@@ -403,9 +403,19 @@ int b64z_encoder_finish(struct b64z_encoder *e)
     }
     enc_flush(e);
     /* A joined stream, if one is written, starts afresh: no copy reaches
-     * into this one, and it encodes as it would on its own. */
-    if (!e->err)
-        b64z_encoder_init(e, e->write, e->ctx);
+     * into this one, and it encodes as it would on its own. count is
+     * already 0, and buf holds nothing until it is refilled. */
+    e->crc  = CRC_INIT;
+    e->fill = e->cur = e->lit = 0;
+    e->last = 0;
+#if B64Z_HASH_BITS
+    e->ins  = 0;
+    e->base = 0;
+    for (size_t k = 0; k < sizeof e->head; k++)
+        e->head[k] = 0;
+    for (size_t k = 0; k < sizeof e->prev; k++)
+        e->prev[k] = 0;
+#endif
     return e->err;
 }
 

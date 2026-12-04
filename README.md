@@ -10,7 +10,7 @@ and practicality rather than speed or compression ratio.
 - Output can go anywhere base64 can: JSON, logs, email, URLs (after escaping `+`, `/`
   and the one `=`).
 - Every stream ends with its length and a CRC-24, which the decoder checks.
-- Under 4 KB of code and constants at `-Os`: 3.1 KB on Cortex-M3, 3.6 KB on
+- Under 4 KB of code and constants at `-Os`: 3.1 KB on Cortex-M3, 3.7 KB on
   x86-64. All in one `.c` file: to use it, add `b64z.c` and `b64z.h` to your
   project.
 
@@ -303,8 +303,8 @@ build, `ENC_BUF=1024`, by about 30%.
   long zero runs: on 10 MB of static libraries (`.a` files), the default gives
   48.74% and brute force 47.85%.
 - Code size at `-Os`, counting code and constant data but not unwind tables
-  (`.eh_frame`), which C doesn't need: 3,634 B on x86-64 and 3,746 B on 32-bit x86
-  with GCC 13.3; 3,020 B on Cortex-M0, 3,104 B on Cortex-M3 and 3,794 B on RISC-V
+  (`.eh_frame`), which C doesn't need: 3,662 B on x86-64 and 3,772 B on 32-bit x86
+  with GCC 13.3; 3,028 B on Cortex-M0, 3,116 B on Cortex-M3 and 3,796 B on RISC-V
   (rv32imc) with clang 18.1. On x86, compilers add about 750 B of unwind tables
   unless built with `-fno-asynchronous-unwind-tables`.
 - Stack: `b64z_encode` uses 1,056 B with the default settings, because it holds an

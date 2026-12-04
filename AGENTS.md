@@ -55,9 +55,11 @@ Before pushing:
 ## Invariants: don't break these
 
 - **No heap.** `b64z.o` must reference no allocator; with GCC, `nm -u` should
-  show only `memcpy`, `memmove` and `__stack_chk_fail`. clang (18.1, `-O2` and
-  `-Os`) also references `memset`, for zeroing the structs in the init
-  functions; it has since `main` at `eb83424` at least. All state lives in
+  show only `memcpy`, `memmove` and `__stack_chk_fail` at the default settings.
+  clang (18.1, `-O2` and `-Os`) also references `memset`, for zeroing the
+  structs in the init functions, and so does GCC with `HASH_BITS=16` or
+  `ENC_BUF=65535`, where the tables are large; both did at `main`'s
+  `eb83424` too. All state lives in
   caller-owned structs.
 - **One implementation of the format.** `b64z_encode` and `b64z_decode` are thin
   wrappers around the streaming coders. Don't add a second code path.
@@ -122,7 +124,10 @@ Before pushing:
   no trailer, and gets `B64Z_E_NOCHECK`.
   Whatever follows a trailer is another, independent stream, at the owner's
   request ("copies shouldn't ever happen across joined streams"): `finish`
-  re-initializes the encoder, keeping only its callback, and the decoder resets
+  resets the encoder's positions, previous offset, CRC and hash tables (not
+  its lookahead buffer, which nothing reads before refilling: re-running
+  `init` there cleared up to 64 KB per `finish` and, at `-O0`, put a copy of
+  the struct on the stack), and the decoder resets
   its CRC, byte count, history count and previous offset after a trailer, so a
   copy or repeat copy reaching into an earlier stream is `B64Z_E_OFFSET`. Each
   stream encodes exactly as `b64z_encode` encodes its bytes alone. Until the
@@ -283,9 +288,10 @@ Before pushing:
     Decompression unchanged (152 → 149 MB/s on text, 134 → 132 on binaries,
     100 and 200 MB of joined streams). Decoder state 296 → 304 B (32-bit 288
     → 292), encoder unchanged (the byte fits in padding). Code and constants
-    at `-Os` (`main` → `581071e` → now): x86-64 3,378 → 3,498 → 3,634 B, 32-bit
-    x86 3,522 → 3,627 → 3,746, Cortex-M0 2,924 → 2,971 → 3,020, Cortex-M3
-    2,978 → 3,043 → 3,104, RISC-V 3,662 → 3,675 → 3,794. Stack against
+    at `-Os` (`main` → `581071e` → now): x86-64 3,378 → 3,498 → 3,662 B, 32-bit
+    x86 3,522 → 3,627 → 3,772, Cortex-M0 2,924 → 2,971 → 3,028, Cortex-M3
+    2,978 → 3,043 → 3,116, RISC-V 3,662 → 3,675 → 3,796, 28 B of it for
+    resetting the encoder field by field in `finish`. Stack against
     `eb83424`: −16 B for `b64z_encode` and streaming encoding, +16 B for
     `b64z_decode` (its struct), by both methods. Hash depths compare as before
     (depth 8: 0.2 points worse on text and binaries, depth 4: 1.2; depth 256

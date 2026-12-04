@@ -304,6 +304,14 @@ int main(void)
     CHECK(encodes_as(src, 13, "RhXJ"));    /* byte, repeat copy 12 */
     CHECK(encodes_as(src, 12, "RhXI"));    /* byte, repeat copy 11 */
     CHECK(encodes_as("\xff\x80", 2, "P+A")); /* 00 1111, 1111 10, 000000 */
+    /* Ordinary copies of each kind, at offset 2 so no repeat copy (at 1)
+     * matches: the pair "ab" ("GFi"), then a copy of the rest. */
+    for (size_t k = 0; k < 77; k++) src[k] = k % 2 ? 'b' : 'a';
+    CHECK(encodes_as(src, 5, "GFigB"));     /* copy 3 @2: 1 000 00 = 32, 1 */
+    CHECK(encodes_as(src, 12, "GFi8B"));    /* copy 10 @2: 1 111 00 = 60, 1 */
+    CHECK(encodes_as(src, 13, "GFicB"));    /* copy 11 @2: 0111 00 = 28, 1 */
+    CHECK(encodes_as(src, 14, "GFiYBA"));   /* copy 12 @2: 0110 00, 1, 0 */
+    CHECK(encodes_as(src, 77, "GFiYB/"));   /* copy 75 @2: 0110 00, 1, 63 */
 
     /* A single byte with each value of its top 2 bits, i.e. each of the four
      * headers 16..19, and a byte pair with each of the 16 headers 0..15,
