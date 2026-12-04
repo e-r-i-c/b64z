@@ -5,46 +5,40 @@
  *
  * Stream = a sequence of tokens, then a trailer. No header. Streams can be
  * joined: another stream may follow a trailer, continuing the same output.
- * sym[0] of each token says which kind it is. Every token is a whole
- * number of symbols, with no padding bits:
+ * Each token is shown below as its bits, 6 to a symbol (one character),
+ * most significant first. Its first symbol, sym[0], says which kind it is.
  *
- *   Literal, 2 bytes (3 symbols), sym[0] = 0..15:
- *     00xxxx xxxxyy yyyyyy     the bytes x and y, most significant bit first
+ * sym[0] bits                   token
+ * 0-15   00xxxx xxxxyy yyyyyy : literal, 2 bytes (x,y)
+ * 16-19  0100xx xxxxxx        : literal, 1 byte (x)
+ * 20     010100 ...           : literal, 9 bytes
+ * 21     010101 ...           : literal, 12 bytes
+ * 22     010110 ...           : literal, 15 bytes
+ * 23     010111 rrnnnn ...    : literal, n*3+18 (18-63) bytes
+ * 24-27  0110ss ssssss gggggg : copy g+12 (12-75) bytes from offset s+1 (1-256)
+ * 28-31  0111ss ssssss        : copy 11 bytes from offset s+1 (1-256)
+ * 32-63  1gggss ssssss        : copy g+3 (3-10) bytes from offset s+1 (1-256)
  *
- *   Literal, 1 byte (2 symbols), sym[0] = 16..19:
- *     0100xx xxxxxx            the byte x
+ * ...    the bytes, most significant bit first, 4 symbols per 3 bytes
+ *        (xxxxxx xxyyyy yyyyzz zzzzzz)
+ * rr     reserved, must be 0
  *
- *   Literal, 9, 12 or 15 bytes (1 + 4*count/3 symbols), sym[0] = 20..22:
- *     sym[0]   = 17 + count/3
- *     sym[1..] the bytes, most significant bit first, 4 symbols per 3 bytes
+ * Every token is a whole number of symbols, with no padding bits. A copy
+ * repeats its bytes from `offset` bytes back in the output; offset <
+ * length is legal (overlapping copy, i.e. run-length).
  *
- *   Literal, 18..63 bytes (2 + 4*count/3 symbols), sym[0] = 23:
- *     sym[1]   [5:4] = reserved, must be 0
- *              [3:0] = n, count = 18 + 3n  (18, 21, .. 63)
- *     sym[2..] the bytes, as above
- *
- *   Copy (2 or 3 symbols), sym[0] = 24..63:
- *     sym[0]   [5:2] = length code C       (6..15)
- *              [1:0] = (offset - 1) bits 7..6
- *     sym[1]   [5:0] = (offset - 1) bits 5..0   (offset 1..256)
- *     C = 8..15: length = C - 5            (3..10), 2 symbols
- *     C = 7:     length = 11               2 symbols
- *     C = 6:     length = 12 + sym[2]      (12..75), 3 symbols
- *     Copies `length` bytes starting `offset` bytes back in the output.
- *     offset < length is legal (overlapping copy, i.e. run-length).
- *
- *   Trailer (6 to 18 chars), after the last token, ending the stream:
- *     '='
- *     length   the number of bytes this stream decodes to, 5 bits per
- *              symbol, least significant first. Each symbol's bit 5 is set
- *              if another follows, so lengths 0..31 take 1 symbol, up to
- *              1023 take 2, and so on. It must be the shortest form.
- *     checksum CRC-24 of the bytes this stream decodes to, then of the
- *              length symbols' values (0..63, one byte each), in 4
- *              symbols, most significant first. CRC-24/OpenPGP (RFC 4880):
- *              polynomial 0x864CFB, initial value 0xB704CE, MSB-first, no
- *              final xor.
- *     An empty input encodes as just the trailer.
+ * Trailer (6 to 18 chars), after the last token, ending the stream:
+ *   '='
+ *   length   the number of bytes this stream decodes to, 5 bits per
+ *            symbol, least significant first. Each symbol's bit 5 is set
+ *            if another follows, so lengths 0..31 take 1 symbol, up to
+ *            1023 take 2, and so on. It must be the shortest form.
+ *   checksum CRC-24 of the bytes this stream decodes to, then of the
+ *            length symbols' values (0..63, one byte each), in 4
+ *            symbols, most significant first. CRC-24/OpenPGP (RFC 4880):
+ *            polynomial 0x864CFB, initial value 0xB704CE, MSB-first, no
+ *            final xor.
+ *   An empty input encodes as just the trailer.
  *
  * In joined streams, each trailer covers only its own stream's bytes, but
  * the window runs on: copies may reach back into the streams before, so a

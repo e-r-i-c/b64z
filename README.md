@@ -168,33 +168,31 @@ A stream is a sequence of tokens, then a trailer of 6 or more characters. There 
 no header.
 Each token character is one 6-bit symbol in the RFC 4648 alphabet `A–Z a–z 0–9 + /`.
 `=` appears only to start a trailer; it is not base64 padding. The first symbol of a
-token, `sym[0]`, gives its type. Below, each token is shown as its bits, 6 to a
-symbol, most significant first.
-
-**Literals:** the bytes `x`, `y`, … in order, most significant bit first
+token, `sym[0]`, gives its type. Each token is shown here as its bits, 6 to a symbol
+(one character), most significant first:
 
 ```
-00xxxx xxxxyy yyyyyy       2 bytes, 3 symbols            sym[0] = 0–15
-0100xx xxxxxx              1 byte, 2 symbols             sym[0] = 16–19
-0101cc …                   9 + 3c bytes (9, 12, 15),     sym[0] = 20–22
-                           then 4 symbols per 3 bytes
-010111 rrnnnn …            18 + 3n bytes (18–63),        sym[0] = 23
-                           then 4 symbols per 3 bytes
+sym[0] bits                   token
+0-15   00xxxx xxxxyy yyyyyy : literal, 2 bytes (x,y)
+16-19  0100xx xxxxxx        : literal, 1 byte (x)
+20     010100 ...           : literal, 9 bytes
+21     010101 ...           : literal, 12 bytes
+22     010110 ...           : literal, 15 bytes
+23     010111 rrnnnn ...    : literal, n*3+18 (18-63) bytes
+24-27  0110ss ssssss gggggg : copy g+12 (12-75) bytes from offset s+1 (1-256)
+28-31  0111ss ssssss        : copy 11 bytes from offset s+1 (1-256)
+32-63  1gggss ssssss        : copy g+3 (3-10) bytes from offset s+1 (1-256)
+
+...    the bytes, most significant bit first, 4 symbols per 3 bytes
+       (xxxxxx xxyyyy yyyyzz zzzzzz)
+rr     reserved, must be 0
 ```
 
-The two `r` bits are reserved for a later format and must be 0. Every literal
-token fills whole symbols, so there are no padding bits. The encoder writes a run of
-literal bytes as its largest multiple of 3 in one token, if that is at least 9
-bytes, then 2-byte tokens, then a 1-byte token for a byte left over. Literals of 3
-or 6 bytes need no token of their own: 2 + 1 and 2 + 2 + 2 bytes cost the same.
-
-**Copy:** 2 or 3 symbols, `sym[0]` = 24–63, with `o` = offset − 1 (offset 1–256)
-
-```
-1llloo oooooo              length l + 3 (3–10)           sym[0] = 32–63
-0111oo oooooo              length 11                     sym[0] = 28–31
-0110oo oooooo llllll       length l + 12 (12–75)         sym[0] = 24–27
-```
+Every literal token fills whole symbols, so there are no padding bits. The two `r`
+bits are reserved for a later format. The encoder writes a run of literal bytes as
+its largest multiple of 3 in one token, if that is at least 9 bytes, then 2-byte
+tokens, then a 1-byte token for a byte left over. Literals of 3 or 6 bytes need no
+token of their own: 2 + 1 and 2 + 2 + 2 bytes cost the same.
 
 **Trailer:** after the last token
 
