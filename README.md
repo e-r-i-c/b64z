@@ -5,12 +5,12 @@ character is from the base64 alphabet. Written in C99, tuned for small memory us
 and practicality rather than speed or compression ratio.
 
 - No heap allocation. All state lives in caller-owned structs.
-- Streaming encoder (760 bytes of state) and decoder (296 bytes), or one-shot calls.
+- Streaming encoder (760 bytes of state) and decoder (304 bytes), or one-shot calls.
   Streams can be up to 2⁶⁴ − 1 bytes long, including over 4 GiB on 32-bit targets.
 - Output can go anywhere base64 can: JSON, logs, email, URLs (after escaping `+`, `/`
   and the one `=`).
 - Every stream ends with its length and a CRC-24, which the decoder checks.
-- Under 4 KB of code and constants at `-Os`: 3.0 KB on Cortex-M3, 3.5 KB on
+- Under 4 KB of code and constants at `-Os`: 3.1 KB on Cortex-M3, 3.6 KB on
   x86-64. All in one `.c` file: to use it, add `b64z.c` and `b64z.h` to your
   project.
 
@@ -70,7 +70,7 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
 
 - Size `enc` with `B64Z_MAX_ENCODED_LEN`, as above, and the output always fits.
   The macro is a constant expression, for static arrays. It allows for the
-  longest trailer, so it can be up to 14 characters more than needed. It evaluates
+  longest trailer, so it can be up to 13 characters more than needed. It evaluates
   its argument more than once and wraps for huge sizes. Elsewhere, use the function
   `b64z_max_encoded_len()`, which evaluates its argument once and saturates at
   `SIZE_MAX`.
@@ -85,8 +85,8 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
   but it is a full decode. Don't call it just to size a buffer.
 - A length that doesn't fit in a `size_t` gives `B64Z_E_SPACE` with `enc_len` or
   `dec_len` set to `SIZE_MAX`, from both `b64z_encode` and `b64z_decode`. Only
-  32-bit targets get there, but decoding gets there easily: long copies turn 3
-  characters into 75 bytes, so 172 MB of input can decode to 4 GiB. Stream such
+  32-bit targets get there, but decoding gets there easily: repeat copies turn 2
+  characters into 66 bytes, so 130 MB of input can decode to 4 GiB. Stream such
   input instead.
 
 ### Streaming
@@ -135,8 +135,7 @@ buffer fills and at the end of each `write` or `finish`.
 | `B64Z_E_WRITE` | ✓ | ✓ | Streaming only: the write callback returned nonzero |
 | `B64Z_E_CHAR` | | ✓ | Character outside the base64 alphabet |
 | `B64Z_E_TRUNC` | | ✓ | A token is cut short, by the end of the input or by a `=` |
-| `B64Z_E_OFFSET` | | ✓ | A copy points before the start of the output |
-| `B64Z_E_RESERVED` | | ✓ | A long literal's reserved bits aren't zero |
+| `B64Z_E_OFFSET` | | ✓ | A copy points before the start of its stream |
 | `B64Z_E_CHECK` | | ✓ | The trailer is wrong, cut short or malformed |
 | `B64Z_E_NOCHECK` | | ✓ | Input ends between tokens without a trailer |
 | `B64Z_E_LENGTH` | | ✓ | The trailer's length doesn't match the bytes decoded |
@@ -178,21 +177,20 @@ sym[0] bits                   token
 20     010100 ...           : literal, 9 bytes
 21     010101 ...           : literal, 12 bytes
 22     010110 ...           : literal, 15 bytes
-23     010111 rrnnnn ...    : literal, n*3+18 (18-63) bytes
+23     010111 gggggg        : copy g+3 (3-66) bytes from the previous offset
 24-27  0110ss ssssss gggggg : copy g+12 (12-75) bytes from offset s+1 (1-256)
 28-31  0111ss ssssss        : copy 11 bytes from offset s+1 (1-256)
 32-63  1gggss ssssss        : copy g+3 (3-10) bytes from offset s+1 (1-256)
 
 ...    the bytes, most significant bit first, 4 symbols per 3 bytes
        (xxxxxx xxyyyy yyyyzz zzzzzz)
-rr     reserved, must be 0
 ```
 
-Every literal token fills whole symbols, so there are no padding bits. The two `r`
-bits are reserved for a later format. The encoder writes a run of literal bytes as
-its largest multiple of 3 in one token, if that is at least 9 bytes, then 2-byte
-tokens, then a 1-byte token for a byte left over. Literals of 3 or 6 bytes need no
-token of their own: 2 + 1 and 2 + 2 + 2 bytes cost the same.
+Every literal token fills whole symbols, so there are no padding bits. The encoder
+writes a run of literal bytes, 15 at a time, as its largest multiple of 3 in one
+token, if that is at least 9 bytes, then 2-byte tokens, then a 1-byte token for a
+byte left over. Literals of 3 or 6 bytes need no token of their own: 2 + 1 and
+2 + 2 + 2 bytes cost the same.
 
 **Trailer:** after the last token
 
@@ -211,15 +209,21 @@ The CRC is CRC-24/OpenPGP from RFC 4880: polynomial `0x864CFB`, initial value
 `0xB704CE`, most significant bit first, no final xor. Its check value, for the
 bytes `123456789`, is `0x21CF02`.
 
-A copy repeats `length` bytes from `offset` bytes back in the output. It may
-overlap itself, so eleven equal bytes encode as a literal byte and one 10-byte copy
-at offset 1, then the trailer. 64 zero bytes encode as a literal byte and one
-63-byte copy, and their length, 64, takes two symbols: 0 with bit 5 set, then 2.
-Empty input encodes as just the trailer. The reserved bits must be zero, so every
-token sequence has exactly one encoding. Incompressible data costs 86 characters per
-63 bytes, 2.4% more than plain base64, plus the trailer. No input costs more than
-that rate plus about 2 characters, which short literals between copies can add;
-`B64Z_MAX_ENCODED_LEN` allows for them.
+A copy repeats `length` bytes from `offset` bytes back in the stream's output. It
+may overlap itself, as in run-length coding. A repeat copy (23) takes its offset
+from the last copy of the other kind (24–63) before it in the stream, or 1 if there
+was none, so it costs 2 characters for up to 66 bytes. It catches runs of a byte
+and of a short pattern, and data that repeats with gaps, such as tables. The encoder
+takes a repeat copy when it covers at least as many bytes per character as the
+longest other copy.
+
+So eleven equal bytes encode as a literal byte and one 10-byte repeat copy, at
+offset 1, then the trailer. 64 zero bytes encode as a literal byte and one 63-byte
+repeat copy, and their length, 64, takes two symbols: 0 with bit 5 set, then 2.
+Empty input encodes as just the trailer. Incompressible data costs 21 characters
+per 15 bytes, 5% more than plain base64, plus the trailer. No input costs more than
+that rate plus 1 character, which short literals between copies can add;
+`B64Z_MAX_ENCODED_LEN` allows for it.
 
 Copies reach at most 256 bytes back. This is deliberate: the window sets the
 memory both sides need, and memory comes before ratio here. The decoder keeps the
@@ -234,20 +238,21 @@ A corrupted stream that still parses passes the checksum by chance about once in
 17 million (2⁻²⁴). Measured on 100-byte to 10 KB pieces of the text and binaries
 below, 240,000 single-character substitutions and 240,000 truncations inside the
 tokens were all rejected. Without the trailer, the tokens alone decoded cleanly to
-wrong data for 96–97% of those substitutions and 23–32% of those truncations. A
+wrong data for 98% of those substitutions and 25–34% of those truncations. A
 CRC only catches accidents: anyone who alters a stream on purpose can write a
 matching trailer.
 
 ### Joined streams
 
 Another stream may follow a trailer, and the decoder carries on into it as more of
-the same output. Each trailer's length and checksum cover only its own stream's
-bytes, but the window
-runs on: a joined stream's copies may reach back into the streams before it, so it
-decodes only after them. Separately encoded streams never reach back, so
-concatenating them always works. Writing after `b64z_encoder_finish` produces a
-joined stream whose copies may reach back. `B64Z_MAX_ENCODED_LEN` is per stream: for
-joined streams, add up the bound for each one's bytes.
+the same output. Joined streams are independent: each trailer's length and checksum
+cover only its own stream's bytes, and each stream starts afresh, with no history
+and a previous offset of 1. A copy that reaches into an earlier stream is
+`B64Z_E_OFFSET`. So concatenating encoded streams always works, and writing after
+`b64z_encoder_finish` gives exactly what encoding the rest separately would. Each
+`finish` therefore costs a little compression in what follows it.
+`B64Z_MAX_ENCODED_LEN` is per stream: for joined streams, add up the bound for each
+one's bytes.
 
 ## Compile-time options
 
@@ -268,24 +273,24 @@ The library never touches the heap. Figures below are for x86-64 at `-O2`:
 
 | Build | Encoder state | Text | Binaries |
 |---|---|---|---|
-| `HASH_BITS=0`, brute force | 432 B | 43.41%, 1.09 s | 53.10%, 2.17 s |
-| `HASH_BITS=4` | 712 B | 44.05%, 0.24 s | 53.90%, 0.58 s |
-| `HASH_BITS=6` (default) | 760 B | 43.42%, 0.20 s | 53.31%, 0.45 s |
-| `HASH_BITS=8` | 952 B | 43.41%, 0.18 s | 53.26%, 0.42 s |
-| `HASH_BITS=8`, `ENC_BUF=1024` | 1,640 B | 43.41%, 0.15 s | 53.26%, 0.36 s |
+| `HASH_BITS=0`, brute force | 432 B | 43.39%, 1.13 s | 52.48%, 2.20 s |
+| `HASH_BITS=4` | 712 B | 44.02%, 0.26 s | 53.11%, 0.60 s |
+| `HASH_BITS=6` (default) | 760 B | 43.40%, 0.21 s | 52.64%, 0.50 s |
+| `HASH_BITS=8` | 952 B | 43.40%, 0.19 s | 52.60%, 0.45 s |
+| `HASH_BITS=8`, `ENC_BUF=1024` | 1,640 B | 43.40%, 0.16 s | 52.60%, 0.39 s |
 
-The decoder is the same in every build: 296 B of state. Sizes are percentages of
+The decoder is the same in every build: 304 B of state. Sizes are percentages of
 plain base64 when compressing 10 MB of text (licences and C headers) and 20 MB of
 binaries from `/bin` through the CLI; lower is better. Times are the best of seven
-runs, which vary by about 15%. Decompression runs at about 160 MB/s on the text
-and 140 MB/s on the binaries.
+runs, which vary by about 15%. Decompression runs at about 150 MB/s on the text
+and 130 MB/s on the binaries.
 
 The trailer costs 16 bytes of encoder state (8 for brute force and
 `ENC_BUF=1024`, where the checksum fits in padding) and 8 for the decoder, plus
 about 800 bytes of code and constants. Computing the checksum makes decompression take about
 35% longer on the text and 25% longer on the binaries; counting the length costs
-too little to measure. It slows the default encoder by up to 17%, but the fastest
-build, `ENC_BUF=1024`, by about 35%.
+too little to measure. It slows the default encoder by up to 11%, but the fastest
+build, `ENC_BUF=1024`, by about 30%.
 
 - Use `8` for 5–10% more speed, `0` for the smallest encoder, and
   `ENC_BUF=1024` for speed. Tables above 8 bits gain under 0.1 point.
@@ -296,14 +301,14 @@ build, `ENC_BUF=1024`, by about 35%.
   every candidate would match brute force exactly but costs speed and lets unusual
   input slow the encoder toward brute-force speed. The gap is widest on data with
   long zero runs: on 10 MB of static libraries (`.a` files), the default gives
-  49.08% and brute force 48.00%.
+  48.74% and brute force 47.85%.
 - Code size at `-Os`, counting code and constant data but not unwind tables
-  (`.eh_frame`), which C doesn't need: 3,498 B on x86-64 and 3,627 B on 32-bit x86
-  with GCC 13.3; 2,971 B on Cortex-M0, 3,043 B on Cortex-M3 and 3,675 B on RISC-V
+  (`.eh_frame`), which C doesn't need: 3,634 B on x86-64 and 3,746 B on 32-bit x86
+  with GCC 13.3; 3,020 B on Cortex-M0, 3,104 B on Cortex-M3 and 3,794 B on RISC-V
   (rv32imc) with clang 18.1. On x86, compilers add about 750 B of unwind tables
   unless built with `-fno-asynchronous-unwind-tables`.
 - Stack: `b64z_encode` uses 1,056 B with the default settings, because it holds an
-  encoder struct. `b64z_decode` uses 480 B. Streaming calls use at most 224 B, plus
+  encoder struct. `b64z_decode` uses 496 B. Streaming calls use at most 224 B, plus
   your callback's stack. For the tightest budget, stream with the structs in static
   memory.
 
@@ -342,11 +347,12 @@ tests cover:
 - the trailer: required, checked symbol by symbol, length first, and starting
   afresh after it; lengths of one and two symbols, wrong or not in shortest form
 - joined streams: concatenated, finished twice, and written after `finish`, with
-  random `finish` points in every round trip compared against the reference
+  random `finish` points in every round trip, each stream matching its one-shot
+  encoding; copies and repeat copies into an earlier stream rejected
 - every byte delivered before a missing trailer or a wrong length is reported,
   in chunks of 1 to 4,096 characters
 - 20,000 streams with one character changed, none of which may decode to wrong data
-- copy offsets at the edge of available history
+- copy offsets at the edge of available history, and repeat copies' offsets
 - callback batching and failure
 - worst-case sizes, and the size bound against every mix of literals and copies up
   to 2,000 bytes

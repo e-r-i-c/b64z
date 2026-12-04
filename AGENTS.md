@@ -54,9 +54,11 @@ Before pushing:
 
 ## Invariants: don't break these
 
-- **No heap.** `b64z.o` must reference no allocator; `nm -u` should show only
-  `memcpy`, `memmove` and `__stack_chk_fail`. All state lives in caller-owned
-  structs.
+- **No heap.** `b64z.o` must reference no allocator; with GCC, `nm -u` should
+  show only `memcpy`, `memmove` and `__stack_chk_fail`. clang (18.1, `-O2` and
+  `-Os`) also references `memset`, for zeroing the structs in the init
+  functions; it has since `main` at `eb83424` at least. All state lives in
+  caller-owned structs.
 - **One implementation of the format.** `b64z_encode` and `b64z_decode` are thin
   wrappers around the streaming coders. Don't add a second code path.
 - **Chunking never changes output.** The encoder only decides a match at a position
@@ -64,8 +66,17 @@ Before pushing:
   positions are indexed lazily, just before each search, for the same reason.
   The tests compare chunked streaming against one-shot output byte for byte, and
   joined streams (random `finish` points) against the reference encoder and
-  against a second, differently chunked run. Where `finish` is called does
-  change the output, by design: no copy crosses it.
+  against the one-shot encoding of each part. Where `finish` is called does
+  change the output, by design: each stream encodes as it would alone.
+- **The encoder searches every position,** even where a repeat copy will win,
+  because the search is what indexes the hash chains, and the buffer slide in
+  `b64z_encoder_write` relies on the unindexed positions being recent. Skipping
+  the search when a repeat copy was as long as it could be (a 66-byte one, or
+  the rest of the input) let `ins` fall more than a window behind during long
+  runs and wrap on the slide: output stayed valid, but positions went missing
+  from the chains, so the whole-chain search no longer matched brute force,
+  and it saved little time. A test in `test.c` (410 bytes of period 5, then
+  "cde") catches it.
 - **The reference encoder in `test.c` is the spec.** Brute-force output must match
   it byte for byte. If the format changes, change the reference encoder
   independently of the library, don't copy library code into it.
@@ -109,9 +120,14 @@ Before pushing:
   anything wrong with it except a mismatched length is `B64Z_E_CHECK`, even a
   character outside the alphabet. A stream cut exactly between two tokens can't be told from one with
   no trailer, and gets `B64Z_E_NOCHECK`.
-  Whatever follows a trailer is another stream: both sides reset the CRC and the
-  byte count, and nothing else. The window runs on, so writing after `finish` produces copies
-  reaching into the previous stream, and the decoder's history is never reset.
+  Whatever follows a trailer is another, independent stream, at the owner's
+  request ("copies shouldn't ever happen across joined streams"): `finish`
+  re-initializes the encoder, keeping only its callback, and the decoder resets
+  its CRC, byte count, history count and previous offset after a trailer, so a
+  copy or repeat copy reaching into an earlier stream is `B64Z_E_OFFSET`. Each
+  stream encodes exactly as `b64z_encode` encodes its bytes alone. Until the
+  repeat copy, the window ran on across trailers, so writing after `finish`
+  produced copies into the previous stream.
   The owner asked for both write-after-`finish` and concatenation. Decoded bytes
   reach the callback before their trailer is checked; the docs say to treat them
   as unverified until `finish` succeeds. The reference encoder in `test.c`
@@ -124,7 +140,7 @@ Before pushing:
 - **Hash-chain depth is fixed at 16,** by the owner's decision: speed and
   worst-case performance matter more than the last point of ratio. Checking the
   whole chain (up to 256 candidates) would equal brute force: 0.2 points smaller
-  on binaries and 1.1 on zero-heavy static libraries, but those compress about
+  on binaries and 0.9 on zero-heavy static libraries, but those compress about
   1.5x as slowly, with brute-force speed as the worst case. Don't make it
   configurable or raise it without asking. The reasoning is in the comment above
   `HASH_DEPTH` in `b64z.c`.
@@ -196,17 +212,19 @@ Before pushing:
   running each call on a thread stack pre-filled with a pattern. Neither
   reproduces the README's figures for `eb83424` exactly (the call graph at
   `-O2` gives 1,120 / 512 / 256 B, counting the one-shot sink), so packed
-  literals were measured as a difference from `eb83424` by both methods, which
-  agreed (−16, 0, −16), and the README's figures adjusted by it. The probe
+  literals and then the repeat copy were measured as a difference from
+  `eb83424` by both methods, which agreed (−16, 0, −16, then −16, +16, −16),
+  and the README's figures adjusted by it. The probe
   must fill and scan from inside the thread, with a plain loop: thread start
   and exit, and lazy symbol binding (6 KB), reach deeper than any b64z call.
 - **Large streams:** the 4.5 GiB test pipes 4,831,838,208 bytes of generated data
   through the 32-bit CLI (`-c | -d`) and compares input and output checksums. The
   data alternates 1–8 random bytes (values 0–15) with copies of 3–75 bytes from
   1–256 back, so copies and long copies occur everywhere, including across the
-  4 GiB mark. Last run on packed literals (`format/literal-packing`): identical,
-  77 s, ending in the length field `gggggwE` (87 s on the trailer format at
-  commit `47a22d8`, 70 s at commit `94c0c26`, before the trailer). The
+  4 GiB mark. Last run on the repeat copy (`format/literal-packing`):
+  identical, 81 s, ending in the length field `gggggwE` (77 s with the long
+  literal, 87 s on the trailer format at commit `47a22d8`, 70 s at commit
+  `94c0c26`, before the trailer). The
   generator was rewritten from this description for that run.
   Re-run it after any change to the format or the decoder's counters.
 
@@ -228,59 +246,76 @@ Before pushing:
 
 ## Format history
 
-- **`format/literal-packing` (this branch, not merged):** packed literals,
-  with the trailer and copies of the entry below. `sym[0]` 0–15 is a 2-byte
-  literal (`00xxxx xxxxyy yyyyyy`, 3 symbols), 16–19 a 1-byte literal
-  (`0100xx xxxxxx`), 20–22 literals of 9, 12 and 15 bytes, and 23 a long
-  literal of 18 + 3n bytes (18–63) with `sym[1]` = `rrnnnn`; the two `r` bits
-  are reserved and must be 0 (`B64Z_E_RESERVED`, which replaced `B64Z_E_PAD`).
-  Copies keep their costs: 24–27 long (`0110oo oooooo llllll`, 12–75), 28–31
-  length 11, 32–63 lengths 3–10 (`1llloo oooooo`). Every token is whole
-  symbols, so there is no padding. The encoder writes each literal stretch
-  (at most 63 bytes at a time) as its largest multiple of 3 if that is at
-  least 9, then 2-byte tokens, then at most one 1-byte token.
-  - **How it was chosen.** The owner noticed the old 2-byte run cost the same
-    as two single bytes (4 symbols), and proposed this layout with 3-, 6- and
+- **`format/literal-packing` (this branch, not merged):** packed literals and
+  a repeat copy, with the trailer and copies of the entry below, and joined
+  streams made independent. `sym[0]` 0–15 is a 2-byte literal (`00xxxx xxxxyy
+  yyyyyy`, 3 symbols), 16–19 a 1-byte literal (`0100xx xxxxxx`), 20–22
+  literals of 9, 12 and 15 bytes, and 23 a repeat copy (`010111 llllll`) of
+  3–66 bytes from the offset of the stream's last ordinary copy, or 1 before
+  any. Copies keep their costs: 24–27 long (`0110oo oooooo llllll`, 12–75),
+  28–31 length 11, 32–63 lengths 3–10 (`1llloo oooooo`). Every token is whole
+  symbols, so there is no padding. The encoder writes each literal stretch (at
+  most 15 bytes at a time) as its largest multiple of 3 if that is at least 9,
+  then 2-byte tokens, then at most one 1-byte token. It takes a repeat copy
+  when that covers at least as many bytes per symbol as the longest ordinary
+  copy (repeat × cost ≥ ordinary × 2, cost 2 or 3). Both coders keep the
+  previous offset as `uint8_t last` (offset − 1, so zeroed state means 1).
+  - **Literal codes.** The owner noticed the old 2-byte run cost the same as
+    two single bytes (4 symbols), and proposed this layout with 3-, 6- and
     9-byte codes and a long literal from 12. Simulated with the library's
     parse: 3 and 6 are redundant (2 + 1 and 2 + 2 + 2 cost the same), and an
     exhaustive search of the four free codes (fixed lengths 3–60, long bases
     3–60, a 4-code family for lengths 1 mod 3) put 9, 12, 15 and a long
-    literal first, with its base mattering under 0.01 point. The owner then
-    reserved 1, then 2, bits of the count symbol (cap 207 → 111 → 63, costing
-    0.03–0.06 points on binaries and static libraries).
-  - **Measured** against `main` (commit `eb83424`) on the same files in one
-    batch, default build: text 43.96% → 43.42%, binaries 54.31% → 53.31%,
-    static libraries 49.80% → 49.08%; brute force 43.95 → 43.41, 54.09 → 53.10,
-    48.69 → 48.00. Compression speed unchanged within noise; decompression
-    147 → 159 MB/s on text and 129 → 140 on binaries (100 and 200 MB of joined
-    streams), also within noise. No state change. Code and constants at `-Os`:
-    x86-64 3,378 → 3,498 B, 32-bit x86 3,522 → 3,627, Cortex-M0 2,924 → 2,971,
-    Cortex-M3 2,978 → 3,043, RISC-V 3,662 → 3,675. Stack −16 B for
-    `b64z_encode` and streaming encoding, none for decoding. Hash depths and
-    table sizes compare as before (depth 8: 0.2 / 0.4 points worse, depth 4:
-    1.2 / 1.7; depth 256 equals brute force).
-  - **Worst case.** A full 63-byte literal costs 86 symbols (1.365 per byte,
-    2.4% over base64). Mixed input can't do much worse per byte, but short
-    literals between copies add a constant: the most any mix of literals and
-    copies can take, by dynamic programming over n up to 20,000, is
-    ⌊(86n + 130)/63⌋, tight for most n. With the cap at 111 instead, the worst
-    case was a 19-byte literal and a 3-byte copy repeated (15 symbols per 11
-    bytes, more than a full literal), so the bound has to come from the mix,
-    not from incompressible input. `test.c` repeats the dynamic programming
-    with the reference encoder's literal costs up to 2,000 bytes.
+    literal first. The owner reserved 2 bits of the long literal's count
+    (18–63; commits `cd88d49` and `581071e`), then asked what dropping code 23
+    would cost (+0.03 text, +0.09 binaries, +0.15 static libraries) and had it
+    replaced with the repeat copy.
+  - **Joined streams,** at the same time: "copies shouldn't ever happen across
+    joined streams." Both coders reset history and the previous offset at each
+    trailer (see the invariant above); before, the window ran on.
+  - **Measured** on the same files in one batch, default build, `main` (commit
+    `eb83424`) → long literal (`581071e`) → repeat copy: text 43.96% → 43.42%
+    → 43.40%, binaries 54.31% → 53.31% → 52.64%, static libraries 49.80% →
+    49.08% → 48.74%; brute force 43.95 → 43.41 → 43.39, 54.09 → 53.10 →
+    52.48, 48.69 → 48.00 → 47.85. Compression 0.19 → 0.21 s on text and 0.46
+    → 0.50 s on binaries (default), 5–10% slower in every hash build, within
+    the noise of a single row but consistent; brute force unchanged.
+    Decompression unchanged (152 → 149 MB/s on text, 134 → 132 on binaries,
+    100 and 200 MB of joined streams). Decoder state 296 → 304 B (32-bit 288
+    → 292), encoder unchanged (the byte fits in padding). Code and constants
+    at `-Os` (`main` → `581071e` → now): x86-64 3,378 → 3,498 → 3,634 B, 32-bit
+    x86 3,522 → 3,627 → 3,746, Cortex-M0 2,924 → 2,971 → 3,020, Cortex-M3
+    2,978 → 3,043 → 3,104, RISC-V 3,662 → 3,675 → 3,794. Stack against
+    `eb83424`: −16 B for `b64z_encode` and streaming encoding, +16 B for
+    `b64z_decode` (its struct), by both methods. Hash depths compare as before
+    (depth 8: 0.2 points worse on text and binaries, depth 4: 1.2; depth 256
+    equals brute force byte for byte); 12- and 16-bit tables gain 0.03 on
+    binaries over 8.
+  - **Worst case.** A full 15-byte literal costs 21 symbols (1.4 per byte, 5%
+    over base64; 2.4% with the 63-byte long literal). Short literals between
+    copies add a constant: the most any mix of literals and copies can take,
+    by dynamic programming over n up to 20,000, is ⌊(21n + 18)/15⌋, tight at
+    80% of lengths and never more than 1 above the true worst. Repeat copies
+    cost no more than ordinary ones of the same length, so they don't change
+    it. `test.c` repeats the dynamic programming with the reference encoder's
+    literal costs up to 2,000 bytes. (With a cap of 111, a 19-byte literal and
+    a 3-byte copy repeated beat a full literal, so the bound has to come from
+    the mix.)
   - **Corruption.** With the trailer, 240,000 substitutions and 240,000
-    truncations inside the tokens (100 B–10 KB pieces) were all rejected, as on
-    `main`. Without it, the tokens would decode cleanly to wrong data more often
-    than on `main`, since padding no longer catches anything: substitutions
-    96–97% (`main` 88–89%), truncations 23–32% (`main` 17–27%), same harness.
+    truncations inside the tokens (100 B–10 KB pieces) were all rejected, as
+    on `main`. Without it, the tokens would decode cleanly to wrong data more
+    often than on `main`, since padding no longer catches anything:
+    substitutions 98% (`main` 88–89%), truncations 25–34% (`main` 17–27%), same
+    harness.
+  - **Found while implementing:** skipping the match search when a repeat copy
+    was as long as it could be broke the hash chains (see the invariant on
+    searching every position). The decoder's copy loop is shared by both kinds
+    of copy: a separate copy function cost 48 B more stack in `b64z_decode`.
   - **Measured and not adopted,** in the same session, all keeping the 256
     window (on an earlier copy of the text file, so its percentages differ):
     lazy matching (−0.08 text, −0.10 binaries, +0.06 static libraries, 25–35%
     slower); trimming 12-byte copies to 11 (no gain); four repeat-offset codes
-    of 3–6 bytes taken from the runs (+0.16, −0.53, −0.43); and, in the old
-    layout, using the redundant 2-byte run's code for a 2-symbol repeat-offset
-    copy of 3–66 bytes (−0.05, −0.76, −0.50). The owner set repeat offsets
-    aside for this layout.
+    of 3–6 bytes taken from the runs (+0.16, −0.53, −0.43).
 - **The trailer format** (`main` until this branch merges, commit `eb83424`): the
   token format of the entry below plus a mandatory trailer: `=`, the
   stream's decoded length (5 bits per symbol, low first, bit 5 = more follow) and

@@ -57,14 +57,14 @@ abi-check:
 
 # The CLI must print its version, end its output with a newline, round-trip
 # through a pipe, decode concatenated outputs as one, and tell read errors,
-# write errors, bad input, a cut-off token, a missing trailer, a wrong
-# length and a bad or cut-off trailer apart.
+# write errors, bad input, a copy with no history, a cut-off token, a
+# missing trailer, a wrong length and a bad or cut-off trailer apart.
 cli-check: b64z
 	@./b64z -V | grep -qx 'b64z [0-9]*\.[0-9]*\.[0-9]*' && \
 	 printf 'hello' | ./b64z -c | wc -l | grep -q '^ *1$$' && \
 	 printf 'hello' | ./b64z -c | ./b64z -d | grep -qx 'hello' && \
 	 { printf 'hello' | ./b64z -c; printf 'world' | ./b64z -c; } | ./b64z -d | grep -qx 'helloworld' && \
-	 printf 'Xg' | ./b64z -d 2>&1 >/dev/null | grep -q 'reserved' && \
+	 printf 'XA' | ./b64z -d 2>&1 >/dev/null | grep -q 'before the start' && \
 	 printf 'AA' | ./b64z -d 2>&1 >/dev/null | grep -q 'cut short' && \
 	 printf 'RB' | ./b64z -d 2>&1 >/dev/null | grep -q 'without a checksum' && \
 	 printf 'RB=BW385' | ./b64z -d 2>&1 >/dev/null | grep -q 'checksum mismatch' && \

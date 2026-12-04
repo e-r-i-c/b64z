@@ -3,15 +3,15 @@
 #include <string.h>
 
 /* The sym[0] code space, in order: 2-byte literals 0..15, 1-byte literals
- * 16..19, 9-, 12- and 15-byte literals 20..22, the long literal 23, and
+ * 16..19, 9-, 12- and 15-byte literals 20..22, the repeat copy 23, and
  * copies 24..63, whose sym[0] >> 2 is a length code. MARK, outside it, is
  * the value sym_value() gives the '=' that starts a trailer. */
 enum {
     PAIR_CODE   = 0,                /* + the first byte's top 4 bits       */
     BYTE_CODE   = 16,               /* + the byte's top 2 bits             */
     LIT_CODE    = 20,               /* + count/3 - 3, count 9, 12 or 15    */
-    LONG_LIT    = 23,               /* sym[1] = (count - 18) / 3           */
-    LONG_LIT_MIN = 18,
+    REP_CODE    = 23,               /* sym[1] = length - 3                 */
+    REP_MAX     = B64Z_MIN_COPY + 63,
     COPY_CODE   = 24,
     LONG_LEN    = COPY_CODE >> 2,   /* length code 6: 12 + sym[2]          */
     LEN11       = LONG_LEN + 1,     /* length code 7: 11                   */
@@ -32,16 +32,15 @@ enum { IN_LENGTH = MARK + 1, IN_CHECKSUM };
  * constant expression. Each check fails to compile if it is false. */
 #define CHECK_FORMAT(name, cond) typedef char check_##name[(cond) ? 1 : -1]
 CHECK_FORMAT(lit_codes,   PAIR_CODE + 16 == BYTE_CODE && BYTE_CODE + 4 == LIT_CODE &&
-                          LIT_CODE + 3 == LONG_LIT && LONG_LIT + 1 == COPY_CODE);
-CHECK_FORMAT(lit_counts,  3 * (LONG_LIT - 1 - (LIT_CODE - 3)) + 3 == LONG_LIT_MIN &&
-                          LONG_LIT_MIN + 3 * 15 == B64Z_MAX_LITERAL);   /* n is 4 bits */
+                          LIT_CODE + 3 == REP_CODE && REP_CODE + 1 == COPY_CODE);
+CHECK_FORMAT(lit_counts,  3 * (REP_CODE - 1 - (LIT_CODE - 3)) == B64Z_MAX_LITERAL);
 CHECK_FORMAT(copy_codes,  63 >> 2 == SHORT_LEN + (B64Z_LONG_COPY - 2 - B64Z_MIN_COPY) &&
                           LEN11 == SHORT_LEN - 1 && B64Z_LONG_COPY + 63 == B64Z_MAX_COPY);
-/* A full long literal, then the bound's 130/63 for literals between copies
- * (2), then the longest trailer. */
+/* A full 15-byte literal, then the bound's 18/15 for literals between
+ * copies (1), then the longest trailer. */
 CHECK_FORMAT(bound_full,  B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) ==
-                          2 + 4 * B64Z_MAX_LITERAL / 3 + 2 + 1 + LENGTH_MAX + CRC_SYMS);
-CHECK_FORMAT(bound_empty, B64Z_MAX_ENCODED_LEN(0) == 2 + 1 + LENGTH_MAX + CRC_SYMS);
+                          1 + 4 * B64Z_MAX_LITERAL / 3 + 1 + 1 + LENGTH_MAX + CRC_SYMS);
+CHECK_FORMAT(bound_empty, B64Z_MAX_ENCODED_LEN(0) == 1 + 1 + LENGTH_MAX + CRC_SYMS);
 CHECK_FORMAT(crc_syms,    CRC_SYMS * 6 == 24);
 CHECK_FORMAT(length_max,  (LENGTH_MAX - 1) * 5 < 64 && LENGTH_MAX * 5 >= 64);
 
@@ -94,8 +93,7 @@ const char *b64z_strerror(int err)
     case B64Z_E_SPACE:  return "destination buffer too small";
     case B64Z_E_CHAR:   return "invalid character in input";
     case B64Z_E_TRUNC:  return "token cut short by the end of input or a '='";
-    case B64Z_E_OFFSET: return "copy reaches before the start of the output";
-    case B64Z_E_RESERVED: return "reserved bits set in a long literal";
+    case B64Z_E_OFFSET: return "copy reaches back before the start of the stream";
     case B64Z_E_WRITE:  return "write callback failed";
     case B64Z_E_CHECK:  return "checksum mismatch or malformed trailer";
     case B64Z_E_NOCHECK: return "input ends without a checksum trailer";
@@ -151,10 +149,7 @@ static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
         unsigned bits;
 
         m = count - count % 3;
-        if (m >= LONG_LIT_MIN) {                        /* 23, (m - 18) / 3 */
-            hdr  = (uint32_t)(LONG_LIT << 6 | (m - LONG_LIT_MIN) / 3);
-            bits = 12;
-        } else if (m >= 9) {                            /* 20..22 */
+        if (m >= 9) {                                   /* 20..22 */
             hdr  = (uint32_t)(LIT_CODE - 3 + m / 3);
             bits = 6;
         } else if (count >= 2) {                        /* 0..15 */
@@ -181,6 +176,7 @@ static void emit_copy(struct b64z_encoder *e, size_t offset, size_t length)
     enc_put(e, v & 63);
     if (code == LONG_LEN)
         enc_put(e, length - B64Z_LONG_COPY);           /* 0..63 */
+    e->last = (uint8_t)v;
 }
 
 /* Bytes in common between buf[i..] and buf[i-off..], up to max. */
@@ -221,15 +217,15 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
  * worst case. Measured at the default 6 bits on the README's test data:
  *   - Text stops improving at 16: deeper search finds nothing better.
  *   - Binaries keep improving up to 256, the most a chain can hold within the
- *     window. There the output is identical to brute force: 53.10% of base64
- *     instead of 53.31% on binaries, and 48.00% instead of 49.08% on static
+ *     window. There the output is identical to brute force: 52.48% of base64
+ *     instead of 52.64% on binaries, and 47.85% instead of 48.74% on static
  *     libraries, whose long zero runs flood the chains. The cost is speed:
  *     static libraries compress about 1.5x as slowly.
  *   - The cap bounds the worst case: each position costs at most 16 candidate
  *     comparisons, so no input can drag the encoder toward brute-force speed
  *     (256 candidates per position, about 5x slower).
  *   - Below 16, compression falls off: depth 8 is 0.2 points worse on text and
- *     0.4 on binaries; depth 4 is 1.2 and 1.7 points worse.
+ *     binaries; depth 4 is 1.2 points worse on both.
  * Speed and worst-case performance matter more here than the last point of
  * ratio, so the depth is not a build option. */
 enum { HASH_DEPTH = 16 };
@@ -301,18 +297,37 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
 #endif
 
 /* Greedy parse. Until the final call, only encode positions with a full
- * B64Z_MAX_COPY bytes of lookahead, so chunking cannot change any decision. */
+ * B64Z_MAX_COPY bytes of lookahead, so chunking cannot change any decision.
+ *
+ * At each position, a repeat copy (from the previous copy's offset) is
+ * taken if it covers at least as many bytes per symbol as the longest
+ * normal copy: it costs 2 symbols, a normal copy 2 or 3. The search runs
+ * at every position even so: it indexes the positions before it, and a
+ * slide in b64z_encoder_write relies on that. Every stream starts with
+ * offset 1 (e->last 0), which needs a byte of history: before any slide,
+ * a buf index is a stream position. */
 static void compress(struct b64z_encoder *e, int final)
 {
     size_t fill = e->fill, cur = e->cur, lit = e->lit;
 
     while (cur < fill && (final || fill - cur >= B64Z_MAX_COPY)) {
         size_t max_len = fill - cur < B64Z_MAX_COPY ? fill - cur : B64Z_MAX_COPY;
-        size_t off = 0, len = 0;
+        size_t off = 0, len = 0, rep = 0;
 
-        if (max_len >= B64Z_MIN_COPY)
+        if (max_len >= B64Z_MIN_COPY) {
             len = find_match(e, cur, max_len, &off);
-        if (len) {
+            if (e->last < cur)
+                rep = match_len(e->buf, cur, (size_t)e->last + 1,
+                                max_len < REP_MAX ? max_len : REP_MAX);
+        }
+        if (rep >= B64Z_MIN_COPY &&
+            (!len || rep * (len >= B64Z_LONG_COPY ? 3 : 2) >= len * 2)) {
+            emit_literals(e, lit, cur);
+            enc_put(e, REP_CODE);
+            enc_put(e, rep - B64Z_MIN_COPY);                /* 0..63 */
+            cur += rep;
+            lit  = cur;
+        } else if (len) {
             emit_literals(e, lit, cur);
             emit_copy(e, off, len);
             cur += len;
@@ -377,7 +392,7 @@ int b64z_encoder_finish(struct b64z_encoder *e)
     if (!e->err) {
         compress(e, 1);
         enc_put(e, MARK);
-        do {                    /* the length; leaves count 0 for a joined stream */
+        do {                    /* the length */
             unsigned sym = length_sym(e->count);
             e->crc     = crc24(e->crc, (uint8_t)sym);
             e->count >>= 5;
@@ -385,9 +400,12 @@ int b64z_encoder_finish(struct b64z_encoder *e)
         } while (e->count);
         for (unsigned k = CRC_SYMS; k-- > 0; )
             enc_put(e, (e->crc >> (6 * k)) & 63);
-        e->crc = CRC_INIT;      /* for a joined stream, if written */
     }
     enc_flush(e);
+    /* A joined stream, if one is written, starts afresh: no copy reaches
+     * into this one, and it encodes as it would on its own. */
+    if (!e->err)
+        b64z_encoder_init(e, e->write, e->ctx);
     return e->err;
 }
 
@@ -423,7 +441,7 @@ static void dec_byte(struct b64z_decoder *d, uint8_t b)
 }
 
 /* The offset given by a copy's header and sym[1], or 0 if it reaches back
- * before the start of the output. */
+ * before the start of the stream. */
 static size_t copy_offset(const struct b64z_decoder *d, unsigned sym1)
 {
     size_t offset = (size_t)((d->hdr & 3u) << 6 | sym1) + 1;
@@ -451,14 +469,18 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
     }
     if (d->hdr == IN_CHECKSUM && d->need) {             /* trailer checksum */
         /* The CRC is final: compare it a symbol at a time. Once it has
-         * all matched, start afresh for a joined stream that may follow.
+         * all matched, start afresh for a joined stream that may follow,
+         * with no history to copy from and offset 1 as the previous one.
          * need is then 0 and hdr still IN_CHECKSUM, which is how finish
          * knows the input ended right after a trailer. */
         d->need--;
         if (v != ((d->crc >> (6 * d->need)) & 63))
             return B64Z_E_CHECK;
-        if (!d->need)
-            d->crc = CRC_INIT;
+        if (!d->need) {
+            d->crc  = CRC_INIT;
+            d->have = 0;
+            d->last = 0;
+        }
         return B64Z_OK;
     }
     if (v == MARK) {                                    /* start of trailer */
@@ -474,7 +496,7 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
         d->bits = 0;
         if (v >= COPY_CODE) {
             d->need = (uint8_t)((v >> 2) == LONG_LEN ? 2 : 1);
-        } else if (v == LONG_LIT) {                     /* sym[1] has the count */
+        } else if (v == REP_CODE) {                     /* sym[1] has the length */
             d->need = 1;
         } else if (v >= LIT_CODE) {                     /* 4 symbols per 3 bytes */
             d->need = (uint8_t)(4 * (v - (LIT_CODE - 3)));
@@ -493,13 +515,7 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
     }
     d->need--;
 
-    if (d->hdr == LONG_LIT) {                           /* long literal, sym[1] */
-        /* From here on it reads like the fixed-length literals: bytes. */
-        if (v >> 4)
-            return B64Z_E_RESERVED;
-        d->hdr  = LIT_CODE;
-        d->need = (uint8_t)(4 * (v + LONG_LIT_MIN / 3));
-    } else if (d->hdr < COPY_CODE) {                    /* literal bytes */
+    if (d->hdr < REP_CODE) {                            /* literal bytes */
         /* acc holds at most 6 bits, so at most 12 with v. Every literal
          * token ends with a whole byte, leaving acc empty. */
         unsigned acc  = (unsigned)d->acc << 6 | v;
@@ -518,13 +534,20 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
             return B64Z_E_OFFSET;
         d->acc = (uint16_t)v;
     } else {                                            /* copy, last symbol */
-        unsigned code   = d->hdr >> 2u;
-        size_t   length = code == LONG_LEN ? B64Z_LONG_COPY + v
-                        : code == LEN11    ? B64Z_LONG_COPY - 1
-                        : code - SHORT_LEN + B64Z_MIN_COPY;
-        size_t   offset = copy_offset(d, code == LONG_LEN ? d->acc : v);
-        if (!offset)                    /* only a short copy can fail here */
+        unsigned code = d->hdr >> 2u;
+        size_t   length, offset;
+        if (d->hdr == REP_CODE) {                       /* from the previous offset */
+            length = v + B64Z_MIN_COPY;
+            offset = d->last < d->have ? (size_t)d->last + 1 : 0;
+        } else {
+            length = code == LONG_LEN ? B64Z_LONG_COPY + v
+                   : code == LEN11    ? B64Z_LONG_COPY - 1
+                   : code - SHORT_LEN + B64Z_MIN_COPY;
+            offset = copy_offset(d, code == LONG_LEN ? d->acc : v);
+        }
+        if (!offset)                    /* a long copy can't fail here */
             return B64Z_E_OFFSET;
+        d->last = (uint8_t)(offset - 1);  /* no change for a repeat copy */
         /* Byte at a time so overlapping copies replicate correctly. */
         while (length--)
             dec_byte(d, d->ring[((size_t)d->wi + B64Z_WINDOW - offset) % B64Z_WINDOW]);

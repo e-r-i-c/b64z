@@ -14,18 +14,19 @@
  * 20     010100 ...           : literal, 9 bytes
  * 21     010101 ...           : literal, 12 bytes
  * 22     010110 ...           : literal, 15 bytes
- * 23     010111 rrnnnn ...    : literal, n*3+18 (18-63) bytes
+ * 23     010111 gggggg        : copy g+3 (3-66) bytes from the previous offset
  * 24-27  0110ss ssssss gggggg : copy g+12 (12-75) bytes from offset s+1 (1-256)
  * 28-31  0111ss ssssss        : copy 11 bytes from offset s+1 (1-256)
  * 32-63  1gggss ssssss        : copy g+3 (3-10) bytes from offset s+1 (1-256)
  *
  * ...    the bytes, most significant bit first, 4 symbols per 3 bytes
  *        (xxxxxx xxyyyy yyyyzz zzzzzz)
- * rr     reserved, must be 0
  *
  * Every token is a whole number of symbols, with no padding bits. A copy
  * repeats its bytes from `offset` bytes back in the output; offset <
- * length is legal (overlapping copy, i.e. run-length).
+ * length is legal (overlapping copy, i.e. run-length). Token 23, the
+ * repeat copy, uses the offset of the last copy from 24-63 before it in
+ * the stream, or 1 if there is none.
  *
  * Trailer (6 to 18 chars), after the last token, ending the stream:
  *   '='
@@ -40,10 +41,11 @@
  *            final xor.
  *   An empty input encodes as just the trailer.
  *
- * In joined streams, each trailer covers only its own stream's bytes, but
- * the window runs on: copies may reach back into the streams before, so a
- * joined stream decodes only after them. Streams encoded separately never
- * reach back, so concatenating them always gives valid joined streams.
+ * Joined streams are independent: each trailer covers only its own
+ * stream's bytes, and each stream starts afresh, with no history to copy
+ * from and a previous offset of 1. A copy reaching into an earlier stream
+ * is an error. So joining encoded streams always works, and each decodes
+ * the same alone.
  *
  * Alphabet: RFC 4648 standard "A-Za-z0-9+/". '=' appears only at the start
  * of a trailer; it is not base64 padding.
@@ -73,41 +75,41 @@ enum {
                            or SIZE_MAX if it doesn't fit in a size_t      */
     B64Z_E_CHAR   = -2, /* character outside the alphabet                 */
     B64Z_E_TRUNC  = -3, /* a token cut short, by the end or by a '='      */
-    B64Z_E_OFFSET = -4, /* copy reaches back before the start of output   */
-    B64Z_E_RESERVED = -5, /* a long literal's reserved bits aren't 0    */
-    B64Z_E_WRITE  = -6, /* the write callback reported failure            */
-    B64Z_E_CHECK  = -7, /* trailer wrong, cut short or malformed          */
-    B64Z_E_NOCHECK = -8, /* stream ends between tokens, no trailer        */
-    B64Z_E_LENGTH = -9  /* trailer's length doesn't match the data        */
+    B64Z_E_OFFSET = -4, /* copy reaches back before the start of stream   */
+    B64Z_E_WRITE  = -5, /* the write callback reported failure            */
+    B64Z_E_CHECK  = -6, /* trailer wrong, cut short or malformed          */
+    B64Z_E_NOCHECK = -7, /* stream ends between tokens, no trailer        */
+    B64Z_E_LENGTH = -8  /* trailer's length doesn't match the data        */
 };
 
-#define B64Z_MAX_LITERAL 63   /* longest literal token */
+#define B64Z_MAX_LITERAL 15   /* longest literal token */
 #define B64Z_MIN_COPY     3
 #define B64Z_LONG_COPY   12   /* copies this long or longer take sym[2] */
 #define B64Z_MAX_COPY    75
 #define B64Z_WINDOW     256
 
-/* Worst-case encoded length for n input bytes: 86 symbols per 63 bytes,
- * the cost of a full 63-byte literal, plus 130/63, rounded down, plus the
+/* Worst-case encoded length for n input bytes: 21 symbols per 15 bytes,
+ * the cost of a full 15-byte literal, plus 18/15, rounded down, plus the
  * longest trailer: '=', 13 length symbols (enough for 64 bits) and 4
- * checksum symbols, 18 in all. The 130 covers short literals between
+ * checksum symbols, 18 in all. The 18/15 covers short literals between
  * copies, which cost more per byte than long ones; test.c checks the bound
  * against every mix of literals and copies. Real trailers are shorter, 6
  * characters up to 31 bytes, so the bound overestimates by up to 12, or
- * 14 for lengths no mix can push to it. Not NUL-terminated. For joined streams (_finish called more than once), add
- * up the bound for each stream's bytes.
+ * 13 for lengths no mix can push to it. Not NUL-terminated. For
+ * joined streams (_finish called more than once), add up the bound for
+ * each stream's bytes.
  *
  * The macro is a constant expression, for sizing static arrays, but it
  * EVALUATES n MORE THAN ONCE, so never pass it anything with side effects,
- * and it wraps for n above about SIZE_MAX / 1.365. Anywhere else, use the
+ * and it wraps for n above about SIZE_MAX / 1.4. Anywhere else, use the
  * function: it evaluates n once and returns SIZE_MAX instead of wrapping. */
 #define B64Z_MAX_ENCODED_LEN(n) \
-    ((n) / 63 * 86 + ((n) % 63 * 86 + 130) / 63 + 18)
+    ((n) / 15 * 21 + ((n) % 15 * 21 + 18) / 15 + 18)
 
 static inline size_t b64z_max_encoded_len(size_t n)
 {
-    /* The remainder and trailer add at most 86 + 18, so this leaves room. */
-    if (n / 63 > (SIZE_MAX - 104) / 86)
+    /* The remainder and trailer add at most 20 + 18, so this leaves room. */
+    if (n / 15 > (SIZE_MAX - 38) / 21)
         return SIZE_MAX;
     return B64Z_MAX_ENCODED_LEN(n);
 }
@@ -124,8 +126,8 @@ const char *b64z_strerror(int err);
  *
  * In this and the two calls below, a length too big for a size_t, which
  * only a 32-bit target can reach, gives B64Z_E_SPACE with *out_len set to
- * SIZE_MAX, whatever cap is. Decoding gets there easily: long copies turn
- * 3 characters into 75 bytes, so 172 MB of input can decode to 4 GiB. */
+ * SIZE_MAX, whatever cap is. Decoding gets there easily: repeat copies
+ * turn 2 characters into 66 bytes, so 130 MB of input can decode to 4 GiB. */
 int b64z_encode(const uint8_t *src, size_t n,
                 char *dst, size_t cap, size_t *out_len);
 
@@ -178,8 +180,8 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
  *         checking at most 16 candidates per position (fixed; b64z.c
  *         explains why). The default, N=6 (320 extra bytes), compressed
  *         about 5x faster than brute force through the CLI, for 0.2 points
- *         worse ratio on binaries and 1.1 on zero-heavy static libraries.
- *         8 is 5-10% faster for 192 more bytes; 4 compresses about 0.6
+ *         worse ratio on binaries and 0.9 on zero-heavy static libraries.
+ *         8 is 5-10% faster for 192 more bytes; 4 compresses about 0.5
  *         points worse; above 8 gains under 0.1 point.
  *         README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between
@@ -223,6 +225,7 @@ struct b64z_encoder {
     uint16_t      ins;    /* next buf index to add to the hash         */
     uint8_t       base;   /* stream position of buf[0], mod 256        */
 #endif
+    uint8_t       last;   /* previous copy's offset - 1                */
     uint8_t       nout;   /* chars waiting in out                      */
     int8_t        err;
 #if B64Z_HASH_BITS
@@ -244,9 +247,10 @@ struct b64z_decoder {
     uint8_t       hdr;     /* header symbol of current token, or 65
                               or 66 in or right after a trailer        */
     int8_t        err;
+    uint8_t       last;    /* previous copy's offset - 1               */
     uint16_t      wi;      /* ring write index, 0..WINDOW-1            */
     uint16_t      fl;      /* first ring byte not yet handed to write  */
-    uint16_t      have;    /* bytes of history, saturating at WINDOW   */
+    uint16_t      have;    /* this stream's bytes, saturating at WINDOW */
     uint8_t       ring[B64Z_WINDOW];
 };
 
@@ -257,9 +261,9 @@ struct b64z_decoder {
  * b64z_encoder_finish ends the stream with a trailer. Writing after it
  * starts a joined stream, so _finish also works as a checkpoint that the
  * decoder verifies when it gets there; calling it twice in a row adds an
- * empty stream. Chunking never changes the encoded output, only where
- * _finish is called does: with one _finish at the end, the output is
- * byte-identical to b64z_encode on the whole input.
+ * empty stream. Each stream encodes exactly as b64z_encode would encode
+ * its bytes alone, whatever the chunking: no copy reaches into the stream
+ * before, so splitting costs some compression near each _finish.
  *
  * On a decoder format error, the callback has already received every byte
  * decoded before the error was detected. After B64Z_E_WRITE, the failed

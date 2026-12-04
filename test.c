@@ -22,18 +22,17 @@ static void put(struct bw *w, uint32_t v, unsigned n)
     while (w->bits >= 6) { w->bits -= 6; w->o[w->len++] = AB[w->acc >> w->bits]; w->acc &= (1u << w->bits) - 1; }
 }
 static void put_bytes(struct bw *w, const uint8_t *p, size_t n) { while (n--) put(w, *p++, 8); }
-/* Literals, in tokens of at most 63 bytes. Each takes its largest multiple
- * of 3 bytes in one token if that is at least 9 (010111 00nnnnnn for 18 +
- * 3n bytes, else 0101 then 00, 01 or 10 for 9, 12 or 15), then 2-byte
- * tokens (00), then a 1-byte token (0100) for a byte left over. */
+/* Literals, in tokens of at most 15 bytes. Each takes its largest multiple
+ * of 3 bytes in one token if that is at least 9 (0101 then 00, 01 or 10
+ * for 9, 12 or 15), then 2-byte tokens (00), then a 1-byte token (0100)
+ * for a byte left over. */
 static size_t ref_lits(char *o, const uint8_t *p, size_t n)
 {
     struct bw w = { o, 0, 0, 0 };
     while (n) {
-        size_t c = n < 63 ? n : 63, big = c / 3 * 3;
+        size_t c = n < 15 ? n : 15, big = c / 3 * 3;
         n -= c;
-        if (big >= 18) { put(&w, 0x17, 6); put(&w, (uint32_t)(big - 18) / 3, 6); }
-        else if (big >= 9) { put(&w, 0x5, 4); put(&w, (uint32_t)big / 3 - 3, 2); }
+        if (big >= 9) { put(&w, 0x5, 4); put(&w, (uint32_t)big / 3 - 3, 2); }
         else big = 0;
         put_bytes(&w, p, big); p += big; c -= big;
         for (; c >= 2; c -= 2, p += 2) { put(&w, 0, 2); put_bytes(&w, p, 2); }
@@ -42,7 +41,8 @@ static size_t ref_lits(char *o, const uint8_t *p, size_t n)
     return w.len;
 }
 /* A copy: 1 lll oooooooo for lengths 3..10, 0111 oooooooo for 11, and
- * 0110 oooooooo llllll for 12..75, with o = offset - 1. */
+ * 0110 oooooooo llllll for 12..75, with o = offset - 1. A repeat copy is
+ * 010111 llllll, for 3..66 from the previous copy's offset. */
 static size_t ref_copy(char *o, size_t len, size_t off)
 {
     struct bw w = { o, 0, 0, 0 };
@@ -90,34 +90,43 @@ static int ref_length_syms(uint64_t n)
     while (n >= 32) { n /= 32; k++; }
     return k;
 }
+/* One stream: at each position, the longest copy within 256 back (the
+ * nearest of equals), and the repeat copy from the previous copy's offset,
+ * which starts as 1. The repeat copy wins if it is 3 or more bytes and
+ * covers at least as many bytes per symbol: it costs 2 symbols, a copy 2
+ * or 3. */
+static size_t ref_encode(const uint8_t *s, size_t n, char *o)
+{
+    size_t i = 0, lit = 0, last = 1, len = 0;
+    while (i < n) {
+        size_t ml = n - i < 75 ? n - i : 75, mo = i < 256 ? i : 256, best = 0, boff = 0, rl = 0;
+        for (size_t off = 1; off <= mo && best < ml; off++) {
+            size_t k = 0; while (k < ml && s[i + k] == s[i - off + k]) k++;
+            if (k > best) { best = k; boff = off; }
+        }
+        if (last <= i) while (rl < ml && rl < 66 && s[i + rl] == s[i - last + rl]) rl++;
+        if (rl >= 3 && (best < 3 || rl * (best >= 12 ? 3 : 2) >= best * 2)) {
+            struct bw w = { o, 0, 0, 0 };
+            len += ref_lits(o + len, s + lit, i - lit);
+            w.o = o + len; put(&w, 0x17, 6); put(&w, (uint32_t)rl - 3, 6); len += w.len;
+            i += rl; lit = i;
+        } else if (best >= 3) {
+            len += ref_lits(o + len, s + lit, i - lit);
+            len += ref_copy(o + len, best, boff);
+            last = boff; i += best; lit = i;
+        } else i++;
+    }
+    len += ref_lits(o + len, s + lit, n - lit);
+    return len + ref_trailer(o + len, s, n);
+}
 /* Joined streams: s[0..n) split at cut[0..ncut), which rise to cut[ncut-1]
- * == n, each part a stream of its own. A copy never crosses a cut, but the
- * window does, and each trailer covers its own part only. */
+ * == n, each part a stream of its own, encoded as if alone. */
 static size_t ref_encode_parts(const uint8_t *s, const size_t *cut, size_t ncut, char *o)
 {
     size_t i = 0, len = 0;
-    for (size_t c = 0; c < ncut; c++) {
-        size_t start = i, end = cut[c], lit = i;
-        while (i < end) {
-            size_t ml = end - i < 75 ? end - i : 75, mo = i < 256 ? i : 256, best = 0, boff = 0;
-            for (size_t off = 1; off <= mo && best < ml; off++) {
-                size_t k = 0; while (k < ml && s[i + k] == s[i - off + k]) k++;
-                if (k > best) { best = k; boff = off; }
-            }
-            if (best >= 3) {
-                len += ref_lits(o + len, s + lit, i - lit);
-                len += ref_copy(o + len, best, boff);
-                i += best; lit = i;
-            } else i++;
-        }
-        len += ref_lits(o + len, s + lit, end - lit);
-        len += ref_trailer(o + len, s + start, end - start);
-    }
+    for (size_t c = 0; c < ncut; i = cut[c++])
+        len += ref_encode(s + i, cut[c] - i, o + len);
     return len;
-}
-static size_t ref_encode(const uint8_t *s, size_t n, char *o)
-{
-    return ref_encode_parts(s, &n, 1, o);
 }
 
 /* ---- Growable-in-place test sink with optional failure injection. */
@@ -233,9 +242,9 @@ static void roundtrip(size_t n)
     CHECK(s.len == n && memcmp(src, dec, n) == 0);
 
     /* Joined streams: _finish at up to 7 random points (repeats make empty
-     * streams) as well as at the end, writing on after each. Brute force
-     * must match the reference, chunking between the cuts must not change
-     * the output, and the decoder must return every byte. */
+     * streams) as well as at the end, writing on after each. Each part must
+     * encode as it does on its own, so brute force matches the reference
+     * and chunking doesn't matter, and the decoder must return every byte. */
     size_t cut[PARTS], ncut = 1 + rnd() % PARTS, bound = 0, jlen;
     for (size_t c = 0; c < ncut; c++) {
         size_t v = c + 1 < ncut ? rnd() % (n + 1) : n, j = c;
@@ -243,7 +252,10 @@ static void roundtrip(size_t n)
         cut[j] = v;
     }
     jlen = encode_parts(cut, ncut, max, enc);
-    CHECK(encode_parts(cut, ncut, 1 + rnd() % 300, enc2) == jlen && memcmp(enc, enc2, jlen) == 0);
+    size_t olen = 0;
+    for (size_t c = 0, i = 0, l; c < ncut; i = cut[c++], olen += l)
+        CHECK(b64z_encode(src + i, cut[c] - i, enc2 + olen, sizeof enc2 - olen, &l) == B64Z_OK);
+    CHECK(olen == jlen && memcmp(enc, enc2, jlen) == 0);
     if (!B64Z_HASH_BITS) CHECK(ref_encode_parts(src, cut, ncut, ref) == jlen && memcmp(enc, ref, jlen) == 0);
     for (size_t c = 0; c < ncut; c++) bound += B64Z_MAX_ENCODED_LEN(cut[c] - (c ? cut[c - 1] : 0));
     CHECK(jlen <= bound);
@@ -283,14 +295,14 @@ int main(void)
     CHECK(len == 8 && memcmp(out, "RB=BW384", 8) == 0);  /* byte 0x41: 0100 01, 000001 */
     b64z_encode((const uint8_t *)"aaaaaaaaaaa", 11, out, sizeof out, &len);
     out[len] = 0;
-    CHECK(strcmp(out, "Rh8A=LIkuc") == 0); /* byte 'a', copy 10 @1: 1 111 00 = 60 */
+    CHECK(strcmp(out, "RhXH=LIkuc") == 0); /* byte 'a', repeat copy 10 (@1): 23, 7 */
     if (!B64Z_HASH_BITS) printf("finder: brute force\n");
     else printf("finder: hash chains, %d bits\n", B64Z_HASH_BITS);
     memset(src, 'a', 80);
-    CHECK(encodes_as(src, 20, "RhYAH"));   /* byte, copy 19 @1 (long: 0110 00, 0, 7) */
-    CHECK(encodes_as(src, 80, "RhYA/kA")); /* byte, copy 75 @1, copy 4 @1 (1 001 00) */
-    CHECK(encodes_as(src, 13, "RhYAA"));   /* byte, copy 12 @1 (long: 12 + 0) */
-    CHECK(encodes_as(src, 12, "RhcA"));    /* byte, copy 11 @1 (0111 00 = 28) */
+    CHECK(encodes_as(src, 20, "RhXQ"));    /* byte, repeat copy 19 */
+    CHECK(encodes_as(src, 80, "RhX/XK"));  /* byte, repeat copies 66 (the most) and 13 */
+    CHECK(encodes_as(src, 13, "RhXJ"));    /* byte, repeat copy 12 */
+    CHECK(encodes_as(src, 12, "RhXI"));    /* byte, repeat copy 11 */
     CHECK(encodes_as("\xff\x80", 2, "P+A")); /* 00 1111, 1111 10, 000000 */
 
     /* A single byte with each value of its top 2 bits, i.e. each of the four
@@ -316,30 +328,29 @@ int main(void)
     memset(src, 0, 64);
     b64z_encode(src, 64, out, sizeof out, &len);
     out[len] = 0;
-    CHECK(strcmp(out, "QAYAz=gCXjah") == 0); /* byte 0, copy 63 @1; length 64 */
+    CHECK(strcmp(out, "QAX8=gCXjah") == 0);  /* byte 0, repeat copy 63; length 64 */
 
-    /* Incompressible input of each length that picks a different literal
-     * token: the header symbols, and the count symbol of a long literal. */
+    /* Incompressible input of each length that picks a different first
+     * literal token. */
     {
-        static const struct { size_t n; const char *hdr; } lit[] = {
-            { 3, "A" }, { 8, "A" }, { 9, "U" }, { 12, "V" }, { 15, "W" },
-            { 17, "W" }, { 18, "XA" }, { 19, "XA" }, { 21, "XB" }, { 63, "XP" },
-            { 64, "XP" },
+        static const struct { size_t n; char hdr; } lit[] = {
+            { 3, 'A' }, { 8, 'A' }, { 9, 'U' }, { 11, 'U' }, { 12, 'V' },
+            { 15, 'W' }, { 16, 'W' }, { 40, 'W' },
         };
-        for (size_t k = 0; k < 64; k++) src[k] = (uint8_t)(k * 37 + 11);
+        for (size_t k = 0; k < 40; k++) src[k] = (uint8_t)(k * 37 + 11);
         for (size_t k = 0; k < sizeof lit / sizeof *lit; k++) {
-            size_t hl = strlen(lit[k].hdr);
             CHECK(b64z_encode(src, lit[k].n, enc, sizeof enc, &len) == B64Z_OK);
-            CHECK(memcmp(enc, lit[k].hdr, hl) == 0);
+            CHECK(enc[0] == lit[k].hdr);
         }
-        /* 64 bytes: a 63-byte literal, 2 + 84 symbols, then one byte (16..19). */
-        b64z_encode(src, 64, enc, sizeof enc, &len);
-        CHECK(enc[86] >= 'Q' && enc[86] <= 'T' && enc[88] == '=');
+        /* 16 bytes: a 15-byte literal, 1 + 20 symbols, then one byte (16..19). */
+        b64z_encode(src, 16, enc, sizeof enc, &len);
+        CHECK(enc[21] >= 'Q' && enc[21] <= 'T' && enc[23] == '=');
     }
 
     /* A sample with long zero runs: 89 chars of tokens before long copies,
-     * 69 with them, 66 before the packed literals, 65 now with brute force
-     * (hash finders may find less), plus the trailer. */
+     * 69 with them, 66 before the packed literals, 65 before repeat copies,
+     * 64 now with brute force (hash finders may find less), plus the
+     * trailer. */
     {
         static const uint8_t z[224] = {
             [0x40] = 0x60, [0x44] = 0xe0, [0x48] = 0x02, [0x49] = 0x40,
@@ -352,7 +363,22 @@ int main(void)
         memcpy(src, z, sizeof z);
         roundtrip(sizeof z);
         b64z_encode(src, sizeof z, enc, sizeof enc, &len);
-        if (!B64Z_HASH_BITS) CHECK(len == 65 + 7);       /* "=", "gH", 4 */
+        if (!B64Z_HASH_BITS) CHECK(len == 64 + 7);       /* "=", "gH", 4 */
+    }
+
+    /* Every finder searches every position, so it indexes every position,
+     * even inside a long stretch of repeat copies. Here, 410 bytes of
+     * period 5 encode as 5 bytes, a copy of 75 and five repeat copies of
+     * 66, the most they take. "cde" follows, matching only in that stretch,
+     * 3 back, then bytes found nowhere. Every finder must find the match,
+     * as the reference does. */
+    {
+        for (size_t k = 0; k < 410; k++) src[k] = (uint8_t)('a' + k % 5);
+        memcpy(src + 410, "cde", 3);
+        for (size_t k = 413; k < 440; k++) src[k] = (uint8_t)(0x80 + k % 64);
+        size_t rl = ref_encode(src, 440, ref);
+        CHECK(b64z_encode(src, 440, enc, sizeof enc, &len) == B64Z_OK);
+        CHECK(len == rl && memcmp(enc, ref, rl) == 0);
     }
 
     /* Error cases, one-shot and split across streaming calls. */
@@ -370,28 +396,33 @@ int main(void)
     CHECK(b64z_decoded_len("QQYB", 4, &len) == B64Z_E_OFFSET);  /* bad offset is */
     CHECK(b64z_decoded_len("QQYBA", 5, &len) == B64Z_E_OFFSET); /* found at sym[1] */
 
-    /* Literals of 9 to 63 bytes: each length decodes, one symbol short is
-     * cut off, and a long literal's reserved bits must be 0, checked at
-     * sym[1] before any of its bytes. */
+    /* Literals of 9, 12 and 15 bytes: each decodes, and one symbol short
+     * is cut off. */
     {
-        char s[100];
+        char s[24];
         memset(s, 'A', sizeof s);
-        for (size_t n = 9; n <= 63; n += 3) {
-            size_t hl = n >= 18 ? 2 : 1, sl = hl + 4 * n / 3;
-            s[0] = n >= 18 ? 'X' : AB[17 + n / 3];
-            s[1] = n >= 18 ? AB[(n - 18) / 3] : 'A';
+        for (size_t n = 9; n <= 15; n += 3) {
+            size_t sl = 1 + 4 * n / 3;
+            s[0] = AB[17 + n / 3];
             memset(src, 0, n);
             s[sl] = 0;
             CHECK(decodes_to(s, src, n));
             CHECK(b64z_decoded_len(s, sl - 1, &len) == B64Z_E_TRUNC && len == n - 1);
             s[sl] = 'A';
         }
-        CHECK(b64z_decoded_len("X", 1, &len) == B64Z_E_TRUNC);
-        CHECK(b64z_decode("XQ", 2, dec, sizeof dec, &len) == B64Z_E_RESERVED && len == 0);
-        CHECK(b64z_decode("Xg", 2, dec, sizeof dec, &len) == B64Z_E_RESERVED && len == 0);
-        CHECK(b64z_decoded_len("X/", 2, &len) == B64Z_E_RESERVED);
-        CHECK(b64z_decoded_len("XP", 2, &len) == B64Z_E_TRUNC);    /* 63 bytes to come */
     }
+
+    /* Repeat copies use the previous copy's offset, which only a normal copy
+     * sets, and 1 before any. Its offset is checked against history like
+     * any other copy's. "GFi" is "ab", "gB" a copy of 3 from 2 back. */
+    CHECK(b64z_decoded_len("X", 1, &len) == B64Z_E_TRUNC);
+    CHECK(b64z_decode("XA", 2, dec, sizeof dec, &len) == B64Z_E_OFFSET && len == 0);
+    CHECK(decodes_to("QAXA", "\0\0\0\0", 4));                 /* 0, then 3 from 1 back */
+    CHECK(decodes_to("GFiXA", "abbbb", 5));
+    CHECK(decodes_to("GFigBXA", "abababab", 8));
+    CHECK(decodes_to("GFigBXAXB", "abababababab", 12));
+    for (size_t k = 0; k < 71; k++) src[k] = k % 2 ? 'b' : 'a';
+    CHECK(decodes_to("GFigBX/", src, 71));                  /* 5, then 66 */
 
     /* The trailer: required, and checked a symbol at a time, length first.
      * "hello" is the pairs "he" and "ll" and the byte "o", "GhlGxsRv",
@@ -441,21 +472,22 @@ int main(void)
     }
     /* A two-symbol length: 64 is "g" (0, more to come) then "C" (2). */
     {
-        char s[16] = "QAYAz=gCXjah";
-        CHECK(decodes_to("QAYAz", "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+        char s[16] = "QAX8=gCXjah";
+        CHECK(decodes_to("QAX8", "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
                                    "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
                                    "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
                                    "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 64));
-        s[7] = 'D';                              /* 96: wrong high group */
-        CHECK(b64z_decoded_len(s, 12, &len) == B64Z_E_LENGTH);
-        memcpy(s + 6, "A", 1);                   /* 0, ending the field early */
-        CHECK(b64z_decoded_len(s, 12, &len) == B64Z_E_LENGTH);
+        s[6] = 'D';                              /* 96: wrong high group */
+        CHECK(b64z_decoded_len(s, 11, &len) == B64Z_E_LENGTH);
+        memcpy(s + 5, "A", 1);                   /* 0, ending the field early */
+        CHECK(b64z_decoded_len(s, 11, &len) == B64Z_E_LENGTH);
     }
 
     /* Joined streams. Separately encoded streams concatenate; finishing
-     * twice adds an empty stream; and writing after _finish starts a
-     * stream whose copies may reach back into the one before, with a
-     * trailer covering its own bytes only. */
+     * twice adds an empty stream; and writing after _finish starts a stream
+     * of its own, with a trailer covering its own bytes only. Each stream
+     * starts afresh: no copy may reach into the one before, and the
+     * previous offset is 1 again. */
     {
         char s[64], w[64];
         size_t sl, wl;
@@ -485,10 +517,17 @@ int main(void)
         b64z_encoder_write(&e, (const uint8_t *)"abcdefgh", 8);
         CHECK(b64z_encoder_finish(&e) == B64Z_OK);
         b64z_encode((const uint8_t *)"abcdefgh", 8, w, sizeof w, &wl);
-        wl = append(w, wl, "0H", "abcdefgh", 8);   /* copy 8 @8, into the first */
-        CHECK(k.len == wl && memcmp(s, w, wl) == 0);
+        CHECK(k.len == 2 * wl && memcmp(s, w, wl) == 0 && memcmp(s + wl, w, wl) == 0);
         CHECK(b64z_decode(s, k.len, dec, sizeof dec, &len) == B64Z_OK && len == 16 &&
               memcmp(dec, "abcdefghabcdefgh", 16) == 0);
+        sl = append(w, wl, "0H", "abcdefgh", 8);   /* copy 8 @8, into the first */
+        CHECK(b64z_decode(w, sl, dec, sizeof dec, &len) == B64Z_E_OFFSET && len == 8);
+        sl = append(w, wl, "XA", "aaa", 3);        /* repeat copy @1, likewise */
+        CHECK(b64z_decode(w, sl, dec, sizeof dec, &len) == B64Z_E_OFFSET && len == 8);
+        sl = append(w, 0, "GFigB", "ababa", 5);    /* copy @2, then a stream */
+        sl = append(w, sl, "GFiXA", "abbbb", 5);   /* whose repeat copy is @1 */
+        CHECK(b64z_decode(w, sl, dec, sizeof dec, &len) == B64Z_OK && len == 10 &&
+              memcmp(dec, "ababaabbbb", 10) == 0);
     }
     {
         struct b64z_decoder d; struct sink s = { dec, 0, 0, 0, 0 };
@@ -503,8 +542,8 @@ int main(void)
      * at 256: "hello" + copy(len 3, off 5) is fine, off 6 is not; after 200
      * bytes, off 128 and off 200 are fine and off 201 is not; after 600
      * bytes, off 256 is fine with every kind of copy: lengths 3 and 10 (the
-     * first and last short codes, sym[0] 35 and 63), 11 (31), and long
-     * copies (27) of 12 and 75. */
+     * first and last short codes, sym[0] 35 and 63), 11 (31), long copies
+     * (27) of 12 and 75, and repeat copies of 3 and 66 after a short one. */
     {
         char   s[1200];
         size_t sl, l2;
@@ -546,6 +585,12 @@ int main(void)
         l2 = append(s, sl, "b//", src, 675);              /* len 75, off 256 */
         CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 675 &&
               memcmp(dec, src, 675) == 0);
+        l2 = append(s, sl, "j/XA", src, 606);             /* 3 and 3, off 256 */
+        CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 606 &&
+              memcmp(dec, src, 606) == 0);
+        l2 = append(s, sl, "j/X/", src, 669);             /* 3 and 66, off 256 */
+        CHECK(b64z_decode(s, l2, dec, sizeof dec, &len) == B64Z_OK && len == 669 &&
+              memcmp(dec, src, 669) == 0);
     }
 
     /* Encoder batches output: every callback gets a full 64 chars, except
@@ -568,7 +613,7 @@ int main(void)
 
     /* The size function saturates instead of wrapping. */
     {
-        size_t edge = (SIZE_MAX - 104) / 86 * 63 + 62;  /* largest n not saturated */
+        size_t edge = (SIZE_MAX - 38) / 21 * 15 + 14;   /* largest n not saturated */
         CHECK(b64z_max_encoded_len(edge) == B64Z_MAX_ENCODED_LEN(edge));
         CHECK(b64z_max_encoded_len(edge) > edge);
         CHECK(b64z_max_encoded_len(edge + 1) == SIZE_MAX);
@@ -578,7 +623,7 @@ int main(void)
     /* Every error code has its own message. */
     {
         const int codes[] = { B64Z_OK, B64Z_E_SPACE, B64Z_E_CHAR, B64Z_E_TRUNC,
-                              B64Z_E_OFFSET, B64Z_E_RESERVED, B64Z_E_WRITE, B64Z_E_CHECK,
+                              B64Z_E_OFFSET, B64Z_E_WRITE, B64Z_E_CHECK,
                               B64Z_E_NOCHECK, B64Z_E_LENGTH };
         for (size_t a = 0; a < sizeof codes / sizeof *codes; a++) {
             CHECK(strcmp(b64z_strerror(codes[a]), "unknown error") != 0);
@@ -679,8 +724,10 @@ int main(void)
      * stretches and copies, not just all literals: short literals between
      * copies cost more per byte. worst[n] is the most token symbols any
      * such split can take, with literals costed by the reference encoder
-     * and copies at 2 symbols for 3..11 bytes and 3 for 12..75. The bound
-     * must never be below it, and is tight for most n. */
+     * and copies at 2 symbols for 3..11 bytes and 3 for 12..75. Repeat
+     * copies, 2 symbols for 3..66 bytes, never cost more than a normal
+     * copy of the same length. The bound must never be below it, and is
+     * tight for most n. */
     {
         static size_t lits[2001], worst[2001], tail[2001];   /* tail: ending with a copy */
         size_t tight = 0;
