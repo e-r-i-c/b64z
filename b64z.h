@@ -5,25 +5,33 @@
  *
  * Stream = a sequence of tokens, then a trailer. No header. Streams can be
  * joined: another stream may follow a trailer, continuing the same output.
- * sym[0] of each token says which kind it is:
+ * sym[0] of each token says which kind it is. Every token is a whole
+ * number of symbols, with no padding bits:
  *
- *   Copy (2 or 3 symbols), sym[0] = 0..39:
- *     sym[0]   [5:2] = length code L      (0..9)
+ *   Literal, 2 bytes (3 symbols), sym[0] = 0..15:
+ *     00xxxx xxxxyy yyyyyy     the bytes x and y, most significant bit first
+ *
+ *   Literal, 1 byte (2 symbols), sym[0] = 16..19:
+ *     0100xx xxxxxx            the byte x
+ *
+ *   Literal, 9, 12 or 15 bytes (1 + 4*count/3 symbols), sym[0] = 20..22:
+ *     sym[0]   = 17 + count/3
+ *     sym[1..] the bytes, most significant bit first, 4 symbols per 3 bytes
+ *
+ *   Literal, 18..63 bytes (2 + 4*count/3 symbols), sym[0] = 23:
+ *     sym[1]   [5:4] = reserved, must be 0
+ *              [3:0] = n, count = 18 + 3n  (18, 21, .. 63)
+ *     sym[2..] the bytes, as above
+ *
+ *   Copy (2 or 3 symbols), sym[0] = 24..63:
+ *     sym[0]   [5:2] = length code C       (6..15)
  *              [1:0] = (offset - 1) bits 7..6
  *     sym[1]   [5:0] = (offset - 1) bits 5..0   (offset 1..256)
- *     L = 0..8: length = L + 3            (3..11), 2 symbols
- *     L = 9:    length = 12 + sym[2]      (12..75), 3 symbols
+ *     C = 8..15: length = C - 5            (3..10), 2 symbols
+ *     C = 7:     length = 11               2 symbols
+ *     C = 6:     length = 12 + sym[2]      (12..75), 3 symbols
  *     Copies `length` bytes starting `offset` bytes back in the output.
  *     offset < length is legal (overlapping copy, i.e. run-length).
- *
- *   Literal byte (2 symbols), sym[0] = 40..43:
- *     sym[0]   [1:0] = the byte's bits 7..6
- *     sym[1]   [5:0] = the byte's bits 5..0
- *
- *   Literal run (1 + ceil(8*count/6) symbols), sym[0] = 44..63:
- *     sym[0]   = 42 + count               (count 2..21)
- *     sym[1..] the literal bytes packed MSB-first into 6-bit symbols;
- *              the final symbol is zero-padded in its low bits.
  *
  *   Trailer (6 to 18 chars), after the last token, ending the stream:
  *     '='
@@ -72,42 +80,40 @@ enum {
     B64Z_E_CHAR   = -2, /* character outside the alphabet                 */
     B64Z_E_TRUNC  = -3, /* a token cut short, by the end or by a '='      */
     B64Z_E_OFFSET = -4, /* copy reaches back before the start of output   */
-    B64Z_E_PAD    = -5, /* nonzero padding bits after a literal run       */
+    B64Z_E_RESERVED = -5, /* a long literal's reserved bits aren't 0    */
     B64Z_E_WRITE  = -6, /* the write callback reported failure            */
     B64Z_E_CHECK  = -7, /* trailer wrong, cut short or malformed          */
     B64Z_E_NOCHECK = -8, /* stream ends between tokens, no trailer        */
     B64Z_E_LENGTH = -9  /* trailer's length doesn't match the data        */
 };
 
-#define B64Z_MAX_LITERAL 21
+#define B64Z_MAX_LITERAL 63   /* longest literal token */
 #define B64Z_MIN_COPY     3
 #define B64Z_LONG_COPY   12   /* copies this long or longer take sym[2] */
 #define B64Z_MAX_COPY    75
 #define B64Z_WINDOW     256
-#define B64Z_COPY_CODES  40   /* sym[0] values below this start a copy */
 
-/* Worst-case encoded length (all literals) for n input bytes: 29 symbols per
- * full 21-byte run, plus 2 for one leftover byte, or a header and ceil(8r/6)
- * symbols for a partial run of r >= 2, plus the longest trailer: '=', 13
- * length symbols (enough for 64 bits) and 4 checksum symbols, 18 in all.
- * Real trailers are shorter, 6 characters up to 31 bytes, so the bound
- * overestimates by up to 12. Not NUL-terminated. For joined streams
- * (_finish called more than once), add up the bound for each stream's
- * bytes.
+/* Worst-case encoded length for n input bytes: 86 symbols per 63 bytes,
+ * the cost of a full 63-byte literal, plus 130/63, rounded down, plus the
+ * longest trailer: '=', 13 length symbols (enough for 64 bits) and 4
+ * checksum symbols, 18 in all. The 130 covers short literals between
+ * copies, which cost more per byte than long ones; test.c checks the bound
+ * against every mix of literals and copies. Real trailers are shorter, 6
+ * characters up to 31 bytes, so the bound overestimates by up to 12, or
+ * 14 for lengths no mix can push to it. Not NUL-terminated. For joined streams (_finish called more than once), add
+ * up the bound for each stream's bytes.
  *
  * The macro is a constant expression, for sizing static arrays, but it
  * EVALUATES n MORE THAN ONCE, so never pass it anything with side effects,
- * and it wraps for n above about SIZE_MAX / 1.381. Anywhere else, use the
+ * and it wraps for n above about SIZE_MAX / 1.365. Anywhere else, use the
  * function: it evaluates n once and returns SIZE_MAX instead of wrapping. */
 #define B64Z_MAX_ENCODED_LEN(n) \
-    ((n) / 21 * 29 + ((n) % 21 == 1 ? 2 : \
-                      (n) % 21 ? 1 + (4 * ((n) % 21) + 2) / 3 : 0) + \
-     18)
+    ((n) / 63 * 86 + ((n) % 63 * 86 + 130) / 63 + 18)
 
 static inline size_t b64z_max_encoded_len(size_t n)
 {
-    /* The partial run and trailer add at most 28 + 18, so this leaves room. */
-    if (n / 21 > (SIZE_MAX - 46) / 29)
+    /* The remainder and trailer add at most 86 + 18, so this leaves room. */
+    if (n / 63 > (SIZE_MAX - 104) / 86)
         return SIZE_MAX;
     return B64Z_MAX_ENCODED_LEN(n);
 }
@@ -172,14 +178,14 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
 
 /* Encoder match finder. Default 6.
  *   0     brute force: checks all 256 offsets. The smallest encoder (432
- *         bytes of state instead of 760), but only about 8 MB/s through
+ *         bytes of state instead of 760), but only about 9 MB/s through
  *         the CLI.
  *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring,
  *         checking at most 16 candidates per position (fixed; b64z.c
  *         explains why). The default, N=6 (320 extra bytes), compressed
- *         5-6x faster than brute force through the CLI, for 0.2 points
+ *         about 5x faster than brute force through the CLI, for 0.2 points
  *         worse ratio on binaries and 1.1 on zero-heavy static libraries.
- *         8 is about 5% faster for 192 more bytes; 4 compresses about 0.6
+ *         8 is 5-10% faster for 192 more bytes; 4 compresses about 0.6
  *         points worse; above 8 gains under 0.1 point.
  *         README.md has the measurements.
  * Output stays valid for any decoder; it is just not byte-identical between
@@ -262,10 +268,8 @@ struct b64z_decoder {
  * byte-identical to b64z_encode on the whole input.
  *
  * On a decoder format error, the callback has already received every byte
- * decoded before the error was detected. For B64Z_E_PAD that includes the
- * final byte of the bad literal run: its bits are all valid, only the
- * unused padding bits are not. After B64Z_E_WRITE, the failed callback is
- * never called again.
+ * decoded before the error was detected. After B64Z_E_WRITE, the failed
+ * callback is never called again.
  *
  * The decoder hands bytes to the callback as they decode, before the
  * trailer that covers them can be checked: treat them as unverified until

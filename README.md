@@ -10,7 +10,7 @@ and practicality rather than speed or compression ratio.
 - Output can go anywhere base64 can: JSON, logs, email, URLs (after escaping `+`, `/`
   and the one `=`).
 - Every stream ends with its length and a CRC-24, which the decoder checks.
-- Under 4 KB of code and constants at `-Os`: 3.0 KB on Cortex-M3, 3.4 KB on
+- Under 4 KB of code and constants at `-Os`: 3.0 KB on Cortex-M3, 3.5 KB on
   x86-64. All in one `.c` file: to use it, add `b64z.c` and `b64z.h` to your
   project.
 
@@ -70,7 +70,7 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
 
 - Size `enc` with `B64Z_MAX_ENCODED_LEN`, as above, and the output always fits.
   The macro is a constant expression, for static arrays. It allows for the
-  longest trailer, so it can be up to 12 characters more than needed. It evaluates
+  longest trailer, so it can be up to 14 characters more than needed. It evaluates
   its argument more than once and wraps for huge sizes. Elsewhere, use the function
   `b64z_max_encoded_len()`, which evaluates its argument once and saturates at
   `SIZE_MAX`.
@@ -136,7 +136,7 @@ buffer fills and at the end of each `write` or `finish`.
 | `B64Z_E_CHAR` | | ✓ | Character outside the base64 alphabet |
 | `B64Z_E_TRUNC` | | ✓ | A token is cut short, by the end of the input or by a `=` |
 | `B64Z_E_OFFSET` | | ✓ | A copy points before the start of the output |
-| `B64Z_E_PAD` | | ✓ | Nonzero padding bits after a literal run |
+| `B64Z_E_RESERVED` | | ✓ | A long literal's reserved bits aren't zero |
 | `B64Z_E_CHECK` | | ✓ | The trailer is wrong, cut short or malformed |
 | `B64Z_E_NOCHECK` | | ✓ | Input ends between tokens without a trailer |
 | `B64Z_E_LENGTH` | | ✓ | The trailer's length doesn't match the bytes decoded |
@@ -168,31 +168,32 @@ A stream is a sequence of tokens, then a trailer of 6 or more characters. There 
 no header.
 Each token character is one 6-bit symbol in the RFC 4648 alphabet `A–Z a–z 0–9 + /`.
 `=` appears only to start a trailer; it is not base64 padding. The first symbol of a
-token, `sym[0]`, gives its type.
+token, `sym[0]`, gives its type. Below, each token is shown as its bits, 6 to a
+symbol, most significant first.
 
-**Copy:** 2 or 3 symbols, `sym[0]` = 0–39
-
-```
-sym[0]   [5:2] = length code L              0–9
-         [1:0] = bits 7–6 of (offset − 1)
-sym[1]   [5:0] = bits 5–0 of (offset − 1)   offset 1–256
-L = 0–8: length = L + 3                     3–11, 2 symbols
-L = 9:   length = 12 + sym[2]               12–75, 3 symbols
-```
-
-**Literal byte:** 2 symbols, `sym[0]` = 40–43
+**Literals:** the bytes `x`, `y`, … in order, most significant bit first
 
 ```
-sym[0]   [1:0] = bits 7–6 of the byte
-sym[1]   [5:0] = bits 5–0 of the byte
+00xxxx xxxxyy yyyyyy       2 bytes, 3 symbols            sym[0] = 0–15
+0100xx xxxxxx              1 byte, 2 symbols             sym[0] = 16–19
+0101cc …                   9 + 3c bytes (9, 12, 15),     sym[0] = 20–22
+                           then 4 symbols per 3 bytes
+010111 rrnnnn …            18 + 3n bytes (18–63),        sym[0] = 23
+                           then 4 symbols per 3 bytes
 ```
 
-**Literal run:** 1 + ⌈8·count/6⌉ symbols, `sym[0]` = 44–63
+The two `r` bits are reserved for a later format and must be 0. Every literal
+token fills whole symbols, so there are no padding bits. The encoder writes a run of
+literal bytes as its largest multiple of 3 in one token, if that is at least 9
+bytes, then 2-byte tokens, then a 1-byte token for a byte left over. Literals of 3
+or 6 bytes need no token of their own: 2 + 1 and 2 + 2 + 2 bytes cost the same.
+
+**Copy:** 2 or 3 symbols, `sym[0]` = 24–63, with `o` = offset − 1 (offset 1–256)
 
 ```
-sym[0]   = 42 + count                       count 2–21
-sym[1..] the bytes, packed most significant bit first into 6-bit symbols;
-         the last symbol is zero-padded in its low bits
+1llloo oooooo              length l + 3 (3–10)           sym[0] = 32–63
+0111oo oooooo              length 11                     sym[0] = 28–31
+0110oo oooooo llllll       length l + 12 (12–75)         sym[0] = 24–27
 ```
 
 **Trailer:** after the last token
@@ -216,9 +217,11 @@ A copy repeats `length` bytes from `offset` bytes back in the output. It may
 overlap itself, so eleven equal bytes encode as a literal byte and one 10-byte copy
 at offset 1, then the trailer. 64 zero bytes encode as a literal byte and one
 63-byte copy, and their length, 64, takes two symbols: 0 with bit 5 set, then 2.
-Empty input encodes as just the trailer. Padding bits must be zero, so every token
-sequence has exactly one encoding. Incompressible data costs 29 characters per 21
-bytes, 3.6% more than plain base64, plus the trailer.
+Empty input encodes as just the trailer. The reserved bits must be zero, so every
+token sequence has exactly one encoding. Incompressible data costs 86 characters per
+63 bytes, 2.4% more than plain base64, plus the trailer. No input costs more than
+that rate plus about 2 characters, which short literals between copies can add;
+`B64Z_MAX_ENCODED_LEN` allows for them.
 
 Copies reach at most 256 bytes back. This is deliberate: the window sets the
 memory both sides need, and memory comes before ratio here. The decoder keeps the
@@ -231,10 +234,11 @@ not for the best ratio.
 
 A corrupted stream that still parses passes the checksum by chance about once in
 17 million (2⁻²⁴). Measured on 100-byte to 10 KB pieces of the text and binaries
-below, 240,000 single-character substitutions and 240,000 truncations were all
-rejected. Without the trailer, the decoder accepted 80–90% of those substitutions
-and 8–24% of those truncations, returning wrong data. A CRC only catches accidents:
-anyone who alters a stream on purpose can write a matching trailer.
+below, 240,000 single-character substitutions and 240,000 truncations inside the
+tokens were all rejected. Without the trailer, the tokens alone decoded cleanly to
+wrong data for 96–97% of those substitutions and 23–32% of those truncations. A
+CRC only catches accidents: anyone who alters a stream on purpose can write a
+matching trailer.
 
 ### Joined streams
 
@@ -266,26 +270,26 @@ The library never touches the heap. Figures below are for x86-64 at `-O2`:
 
 | Build | Encoder state | Text | Binaries |
 |---|---|---|---|
-| `HASH_BITS=0`, brute force | 432 B | 44.64%, 1.21 s | 54.09%, 2.34 s |
-| `HASH_BITS=4` | 712 B | 45.27%, 0.26 s | 54.90%, 0.59 s |
-| `HASH_BITS=6` (default) | 760 B | 44.65%, 0.20 s | 54.31%, 0.46 s |
-| `HASH_BITS=8` | 952 B | 44.64%, 0.19 s | 54.26%, 0.44 s |
-| `HASH_BITS=8`, `ENC_BUF=1024` | 1,640 B | 44.64%, 0.15 s | 54.26%, 0.37 s |
+| `HASH_BITS=0`, brute force | 432 B | 43.41%, 1.09 s | 53.10%, 2.17 s |
+| `HASH_BITS=4` | 712 B | 44.05%, 0.24 s | 53.90%, 0.58 s |
+| `HASH_BITS=6` (default) | 760 B | 43.42%, 0.20 s | 53.31%, 0.45 s |
+| `HASH_BITS=8` | 952 B | 43.41%, 0.18 s | 53.26%, 0.42 s |
+| `HASH_BITS=8`, `ENC_BUF=1024` | 1,640 B | 43.41%, 0.15 s | 53.26%, 0.36 s |
 
 The decoder is the same in every build: 296 B of state. Sizes are percentages of
 plain base64 when compressing 10 MB of text (licences and C headers) and 20 MB of
 binaries from `/bin` through the CLI; lower is better. Times are the best of seven
-runs, which vary by about 15%. Decompression runs at about 140 MB/s on the text
-and 125 MB/s on the binaries.
+runs, which vary by about 15%. Decompression runs at about 160 MB/s on the text
+and 140 MB/s on the binaries.
 
 The trailer costs 16 bytes of encoder state (8 for brute force and
 `ENC_BUF=1024`, where the checksum fits in padding) and 8 for the decoder, plus
 about 800 bytes of code and constants. Computing the checksum makes decompression take about
 35% longer on the text and 25% longer on the binaries; counting the length costs
-too little to measure. It slows the default encoder by up to 11%, but the fastest
-build, `ENC_BUF=1024`, by about 30%.
+too little to measure. It slows the default encoder by up to 17%, but the fastest
+build, `ENC_BUF=1024`, by about 35%.
 
-- Use `8` for about 5% more speed, `0` for the smallest encoder, and
+- Use `8` for 5–10% more speed, `0` for the smallest encoder, and
   `ENC_BUF=1024` for speed. Tables above 8 bits gain under 0.1 point.
 - Brute force's speed also depends on how the compiler lays out its search loop:
   alignment flags alone have moved it by up to 60%. The hash builds don't show
@@ -294,14 +298,14 @@ build, `ENC_BUF=1024`, by about 30%.
   every candidate would match brute force exactly but costs speed and lets unusual
   input slow the encoder toward brute-force speed. The gap is widest on data with
   long zero runs: on 10 MB of static libraries (`.a` files), the default gives
-  49.80% and brute force 48.69%.
+  49.08% and brute force 48.00%.
 - Code size at `-Os`, counting code and constant data but not unwind tables
-  (`.eh_frame`), which C doesn't need: 3,378 B on x86-64 and 3,530 B on 32-bit x86
-  with GCC 13.3; 2,924 B on Cortex-M0, 2,978 B on Cortex-M3 and 3,662 B on RISC-V
-  (rv32imc) with clang 18.1. On x86, compilers add about 800 B of unwind tables
+  (`.eh_frame`), which C doesn't need: 3,498 B on x86-64 and 3,627 B on 32-bit x86
+  with GCC 13.3; 2,971 B on Cortex-M0, 3,043 B on Cortex-M3 and 3,675 B on RISC-V
+  (rv32imc) with clang 18.1. On x86, compilers add about 750 B of unwind tables
   unless built with `-fno-asynchronous-unwind-tables`.
-- Stack: `b64z_encode` uses 1,072 B with the default settings, because it holds an
-  encoder struct. `b64z_decode` uses 480 B. Streaming calls use at most 240 B, plus
+- Stack: `b64z_encode` uses 1,056 B with the default settings, because it holds an
+  encoder struct. `b64z_decode` uses 480 B. Streaming calls use at most 224 B, plus
   your callback's stack. For the tightest budget, stream with the structs in static
   memory.
 
@@ -346,7 +350,8 @@ tests cover:
 - 20,000 streams with one character changed, none of which may decode to wrong data
 - copy offsets at the edge of available history
 - callback batching and failure
-- worst-case sizes
+- worst-case sizes, and the size bound against every mix of literals and copies up
+  to 2,000 bytes
 - thousands of random round trips, including streaming in random chunk sizes, which
   must match one-shot output byte for byte
 - brute-force output matching an independent reference encoder

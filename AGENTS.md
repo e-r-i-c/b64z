@@ -188,18 +188,26 @@ Before pushing:
   -march=rv32imc`), `-ffreestanding`, and a stub `string.h` declaring `memcpy`
   and `memmove`; `llvm-size -A` gives the sections. On this basis the format
   before the trailer (commit `c817da9`) was 2,576 B on x86-64, 2,186 B on
-  Cortex-M3 and 2,776 B on RISC-V.
+  Cortex-M3 and 2,776 B on RISC-V. `main` at `eb83424` measures 3,522 B on
+  32-bit x86 this way, not the 3,530 its README gave.
 - **Heap:** `valgrind` for the allocation count. Without the CLI's glibc stdio, the
   library makes no allocations.
 - **Stack:** GCC's `-fcallgraph-info=su` for the static worst case, confirmed by
-  running each call on a thread stack pre-filled with a pattern.
+  running each call on a thread stack pre-filled with a pattern. Neither
+  reproduces the README's figures for `eb83424` exactly (the call graph at
+  `-O2` gives 1,120 / 512 / 256 B, counting the one-shot sink), so packed
+  literals were measured as a difference from `eb83424` by both methods, which
+  agreed (−16, 0, −16), and the README's figures adjusted by it. The probe
+  must fill and scan from inside the thread, with a plain loop: thread start
+  and exit, and lazy symbol binding (6 KB), reach deeper than any b64z call.
 - **Large streams:** the 4.5 GiB test pipes 4,831,838,208 bytes of generated data
   through the 32-bit CLI (`-c | -d`) and compares input and output checksums. The
   data alternates 1–8 random bytes (values 0–15) with copies of 3–75 bytes from
   1–256 back, so copies and long copies occur everywhere, including across the
-  4 GiB mark. Last run on the current format, at commit `47a22d8`: identical,
-  87 s, ending in the length field `gggggwE` (70 s at commit `94c0c26`, before
-  the trailer).
+  4 GiB mark. Last run on packed literals (`format/literal-packing`): identical,
+  77 s, ending in the length field `gggggwE` (87 s on the trailer format at
+  commit `47a22d8`, 70 s at commit `94c0c26`, before the trailer). The
+  generator was rewritten from this description for that run.
   Re-run it after any change to the format or the decoder's counters.
 
 ## Environment quirks seen in this container
@@ -220,7 +228,61 @@ Before pushing:
 
 ## Format history
 
-- **`main`:** the token format of the entry below plus a mandatory trailer: `=`, the
+- **`format/literal-packing` (this branch, not merged):** packed literals,
+  with the trailer and copies of the entry below. `sym[0]` 0–15 is a 2-byte
+  literal (`00xxxx xxxxyy yyyyyy`, 3 symbols), 16–19 a 1-byte literal
+  (`0100xx xxxxxx`), 20–22 literals of 9, 12 and 15 bytes, and 23 a long
+  literal of 18 + 3n bytes (18–63) with `sym[1]` = `rrnnnn`; the two `r` bits
+  are reserved and must be 0 (`B64Z_E_RESERVED`, which replaced `B64Z_E_PAD`).
+  Copies keep their costs: 24–27 long (`0110oo oooooo llllll`, 12–75), 28–31
+  length 11, 32–63 lengths 3–10 (`1llloo oooooo`). Every token is whole
+  symbols, so there is no padding. The encoder writes each literal stretch
+  (at most 63 bytes at a time) as its largest multiple of 3 if that is at
+  least 9, then 2-byte tokens, then at most one 1-byte token.
+  - **How it was chosen.** The owner noticed the old 2-byte run cost the same
+    as two single bytes (4 symbols), and proposed this layout with 3-, 6- and
+    9-byte codes and a long literal from 12. Simulated with the library's
+    parse: 3 and 6 are redundant (2 + 1 and 2 + 2 + 2 cost the same), and an
+    exhaustive search of the four free codes (fixed lengths 3–60, long bases
+    3–60, a 4-code family for lengths 1 mod 3) put 9, 12, 15 and a long
+    literal first, with its base mattering under 0.01 point. The owner then
+    reserved 1, then 2, bits of the count symbol (cap 207 → 111 → 63, costing
+    0.03–0.06 points on binaries and static libraries).
+  - **Measured** against `main` (commit `eb83424`) on the same files in one
+    batch, default build: text 43.96% → 43.42%, binaries 54.31% → 53.31%,
+    static libraries 49.80% → 49.08%; brute force 43.95 → 43.41, 54.09 → 53.10,
+    48.69 → 48.00. Compression speed unchanged within noise; decompression
+    147 → 159 MB/s on text and 129 → 140 on binaries (100 and 200 MB of joined
+    streams), also within noise. No state change. Code and constants at `-Os`:
+    x86-64 3,378 → 3,498 B, 32-bit x86 3,522 → 3,627, Cortex-M0 2,924 → 2,971,
+    Cortex-M3 2,978 → 3,043, RISC-V 3,662 → 3,675. Stack −16 B for
+    `b64z_encode` and streaming encoding, none for decoding. Hash depths and
+    table sizes compare as before (depth 8: 0.2 / 0.4 points worse, depth 4:
+    1.2 / 1.7; depth 256 equals brute force).
+  - **Worst case.** A full 63-byte literal costs 86 symbols (1.365 per byte,
+    2.4% over base64). Mixed input can't do much worse per byte, but short
+    literals between copies add a constant: the most any mix of literals and
+    copies can take, by dynamic programming over n up to 20,000, is
+    ⌊(86n + 130)/63⌋, tight for most n. With the cap at 111 instead, the worst
+    case was a 19-byte literal and a 3-byte copy repeated (15 symbols per 11
+    bytes, more than a full literal), so the bound has to come from the mix,
+    not from incompressible input. `test.c` repeats the dynamic programming
+    with the reference encoder's literal costs up to 2,000 bytes.
+  - **Corruption.** With the trailer, 240,000 substitutions and 240,000
+    truncations inside the tokens (100 B–10 KB pieces) were all rejected, as on
+    `main`. Without it, the tokens would decode cleanly to wrong data more often
+    than on `main`, since padding no longer catches anything: substitutions
+    96–97% (`main` 88–89%), truncations 23–32% (`main` 17–27%), same harness.
+  - **Measured and not adopted,** in the same session, all keeping the 256
+    window (on an earlier copy of the text file, so its percentages differ):
+    lazy matching (−0.08 text, −0.10 binaries, +0.06 static libraries, 25–35%
+    slower); trimming 12-byte copies to 11 (no gain); four repeat-offset codes
+    of 3–6 bytes taken from the runs (+0.16, −0.53, −0.43); and, in the old
+    layout, using the redundant 2-byte run's code for a 2-symbol repeat-offset
+    copy of 3–66 bytes (−0.05, −0.76, −0.50). The owner set repeat offsets
+    aside for this layout.
+- **The trailer format** (`main` until this branch merges, commit `eb83424`): the
+  token format of the entry below plus a mandatory trailer: `=`, the
   stream's decoded length (5 bits per symbol, low first, bit 5 = more follow) and
   the CRC-24/OpenPGP (RFC 4880) of the decoded bytes and the length symbols in 4
   symbols, high first. Streams can be joined: another stream may follow a
@@ -289,8 +351,8 @@ Before pushing:
   trailer makes this safer in one direction: a stream from an earlier format has
   no `=`, so a trailer decoder ends it with `B64Z_E_NOCHECK` (after delivering
   whatever it decoded), instead of accepting it.
-- **`main` is the only branch.** The owner had all three experiment branches
-  deleted:
+- **Branches:** `main`, and `format/literal-packing` (above). The owner had all
+  three earlier experiment branches deleted:
   - `experiment/crc24`, where the trailer was developed. It was fast-forwarded
     into `main`, so nothing was lost.
   - `experiment/offset-256`, where the 256-back format was developed. It was merged

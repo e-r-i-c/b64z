@@ -2,16 +2,23 @@
 #include "b64z.h"
 #include <string.h>
 
-/* The sym[0] code space, in order: copies 0..39, single literal bytes
- * 40..43, literal runs 44..63. MARK, outside it, is the value sym_value()
- * gives the '=' that starts a trailer. */
+/* The sym[0] code space, in order: 2-byte literals 0..15, 1-byte literals
+ * 16..19, 9-, 12- and 15-byte literals 20..22, the long literal 23, and
+ * copies 24..63, whose sym[0] >> 2 is a length code. MARK, outside it, is
+ * the value sym_value() gives the '=' that starts a trailer. */
 enum {
-    LONG_CODE   = B64Z_LONG_COPY - B64Z_MIN_COPY, /* copy length code, sym[2] */
-    BYTE_CODE   = B64Z_COPY_CODES,              /* + the byte's top 2 bits     */
-    RUN_CODE    = BYTE_CODE + 4,                /* + count - 2                 */
-    MARK        = 64,                           /* '='                         */
-    CRC_SYMS    = 4,                            /* checksum symbols            */
-    LENGTH_MAX  = 13                            /* length symbols, at most     */
+    PAIR_CODE   = 0,                /* + the first byte's top 4 bits       */
+    BYTE_CODE   = 16,               /* + the byte's top 2 bits             */
+    LIT_CODE    = 20,               /* + count/3 - 3, count 9, 12 or 15    */
+    LONG_LIT    = 23,               /* sym[1] = (count - 18) / 3           */
+    LONG_LIT_MIN = 18,
+    COPY_CODE   = 24,
+    LONG_LEN    = COPY_CODE >> 2,   /* length code 6: 12 + sym[2]          */
+    LEN11       = LONG_LEN + 1,     /* length code 7: 11                   */
+    SHORT_LEN   = LEN11 + 1,        /* length codes 8..15: code - 5, 3..10 */
+    MARK        = 64,               /* '='                                 */
+    CRC_SYMS    = 4,                /* checksum symbols                    */
+    LENGTH_MAX  = 13                /* length symbols, at most             */
 };
 
 /* What the decoder's hdr holds besides a token's sym[0]: IN_LENGTH or
@@ -24,14 +31,17 @@ enum { IN_LENGTH = MARK + 1, IN_CHECKSUM };
  * B64Z_MAX_ENCODED_LEN, which spells its numbers out to stay a plain
  * constant expression. Each check fails to compile if it is false. */
 #define CHECK_FORMAT(name, cond) typedef char check_##name[(cond) ? 1 : -1]
-CHECK_FORMAT(copy_codes,  (LONG_CODE + 1) * 4 == B64Z_COPY_CODES);
-CHECK_FORMAT(long_copy,   B64Z_LONG_COPY + 63 == B64Z_MAX_COPY);
-CHECK_FORMAT(run_codes,   RUN_CODE - 2 + B64Z_MAX_LITERAL == 63);
-CHECK_FORMAT(bound_run,   B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) ==
-                          1 + (4 * B64Z_MAX_LITERAL + 2) / 3 + 1 + LENGTH_MAX + CRC_SYMS);
-CHECK_FORMAT(bound_extra, B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL + 1) ==
-                          B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) + 2);
-CHECK_FORMAT(bound_empty, B64Z_MAX_ENCODED_LEN(0) == 1 + LENGTH_MAX + CRC_SYMS);
+CHECK_FORMAT(lit_codes,   PAIR_CODE + 16 == BYTE_CODE && BYTE_CODE + 4 == LIT_CODE &&
+                          LIT_CODE + 3 == LONG_LIT && LONG_LIT + 1 == COPY_CODE);
+CHECK_FORMAT(lit_counts,  3 * (LONG_LIT - 1 - (LIT_CODE - 3)) + 3 == LONG_LIT_MIN &&
+                          LONG_LIT_MIN + 3 * 15 == B64Z_MAX_LITERAL);   /* n is 4 bits */
+CHECK_FORMAT(copy_codes,  63 >> 2 == SHORT_LEN + (B64Z_LONG_COPY - 2 - B64Z_MIN_COPY) &&
+                          LEN11 == SHORT_LEN - 1 && B64Z_LONG_COPY + 63 == B64Z_MAX_COPY);
+/* A full long literal, then the bound's 130/63 for literals between copies
+ * (2), then the longest trailer. */
+CHECK_FORMAT(bound_full,  B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) ==
+                          2 + 4 * B64Z_MAX_LITERAL / 3 + 2 + 1 + LENGTH_MAX + CRC_SYMS);
+CHECK_FORMAT(bound_empty, B64Z_MAX_ENCODED_LEN(0) == 2 + 1 + LENGTH_MAX + CRC_SYMS);
 CHECK_FORMAT(crc_syms,    CRC_SYMS * 6 == 24);
 CHECK_FORMAT(length_max,  (LENGTH_MAX - 1) * 5 < 64 && LENGTH_MAX * 5 >= 64);
 
@@ -85,7 +95,7 @@ const char *b64z_strerror(int err)
     case B64Z_E_CHAR:   return "invalid character in input";
     case B64Z_E_TRUNC:  return "token cut short by the end of input or a '='";
     case B64Z_E_OFFSET: return "copy reaches before the start of the output";
-    case B64Z_E_PAD:    return "nonzero padding bits after a literal run";
+    case B64Z_E_RESERVED: return "reserved bits set in a long literal";
     case B64Z_E_WRITE:  return "write callback failed";
     case B64Z_E_CHECK:  return "checksum mismatch or malformed trailer";
     case B64Z_E_NOCHECK: return "input ends without a checksum trailer";
@@ -110,25 +120,15 @@ static void enc_put(struct b64z_encoder *e, size_t sym)
         enc_flush(e);
 }
 
-/* Emit buf[from..to) as one literal token. Callers keep it to at most
- * B64Z_MAX_LITERAL bytes. A single byte puts its top 2 bits in sym[0], so
- * it takes 2 symbols with no padding. */
-static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
+/* Emit one literal token: hdr, which is bits wide, then bytes p[0..n),
+ * most significant bit first. Every literal token's header and bytes fill
+ * whole symbols, so nothing is left over to pad. */
+static void emit_literal(struct b64z_encoder *e, uint32_t hdr, unsigned bits,
+                         const uint8_t *p, size_t n)
 {
-    const uint8_t *p     = e->buf + from;
-    size_t         count = to - from;
-    uint32_t       acc   = 0;   /* holds at most 12 pending bits */
-    unsigned       bits  = 0;
+    uint32_t acc = hdr;     /* at most 12 + 8 bits */
 
-    if (count == 0)
-        return;
-    if (count == 1) {
-        enc_put(e, BYTE_CODE + (p[0] >> 6));            /* 40..43 */
-        enc_put(e, p[0] & 63u);
-        return;
-    }
-    enc_put(e, RUN_CODE - 2 + count);                   /* 44..63 */
-    for (size_t k = 0; k < count; k++) {
+    for (size_t k = 0; k < n; k++) {
         acc   = (acc << 8) | p[k];
         bits += 8;
         while (bits >= 6) {
@@ -137,19 +137,49 @@ static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
             acc &= (1u << bits) - 1;
         }
     }
-    if (bits > 0)
-        enc_put(e, acc << (6 - bits));
+}
+
+/* Emit buf[from..to), at most B64Z_MAX_LITERAL bytes, as literal tokens:
+ * its largest multiple of 3 as one token, if that is at least 9 bytes,
+ * then 2-byte tokens, then a 1-byte token if a byte is left. */
+static void emit_literals(struct b64z_encoder *e, size_t from, size_t to)
+{
+    const uint8_t *p = e->buf + from;
+
+    for (size_t count = to - from, m; count > 0; p += m, count -= m) {
+        uint32_t hdr;
+        unsigned bits;
+
+        m = count - count % 3;
+        if (m >= LONG_LIT_MIN) {                        /* 23, (m - 18) / 3 */
+            hdr  = (uint32_t)(LONG_LIT << 6 | (m - LONG_LIT_MIN) / 3);
+            bits = 12;
+        } else if (m >= 9) {                            /* 20..22 */
+            hdr  = (uint32_t)(LIT_CODE - 3 + m / 3);
+            bits = 6;
+        } else if (count >= 2) {                        /* 0..15 */
+            m    = 2;
+            hdr  = PAIR_CODE >> 4;
+            bits = 2;
+        } else {                                        /* 16..19 */
+            m    = 1;
+            hdr  = BYTE_CODE >> 2;
+            bits = 4;
+        }
+        emit_literal(e, hdr, bits, p, m);
+    }
 }
 
 static void emit_copy(struct b64z_encoder *e, size_t offset, size_t length)
 {
     size_t v    = offset - 1;                           /* 8 bits */
-    int    lng  = length >= B64Z_LONG_COPY;
-    size_t code = lng ? LONG_CODE : length - B64Z_MIN_COPY;
+    size_t code = length >= B64Z_LONG_COPY     ? LONG_LEN
+                : length == B64Z_LONG_COPY - 1 ? LEN11
+                : length - B64Z_MIN_COPY + SHORT_LEN;
 
-    enc_put(e, code << 2 | v >> 6);
+    enc_put(e, code << 2 | v >> 6);                     /* 24..63 */
     enc_put(e, v & 63);
-    if (lng)
+    if (code == LONG_LEN)
         enc_put(e, length - B64Z_LONG_COPY);           /* 0..63 */
 }
 
@@ -191,13 +221,13 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
  * worst case. Measured at the default 6 bits on the README's test data:
  *   - Text stops improving at 16: deeper search finds nothing better.
  *   - Binaries keep improving up to 256, the most a chain can hold within the
- *     window. There the output is identical to brute force: 54.09% of base64
- *     instead of 54.31% on binaries, and 48.69% instead of 49.80% on static
+ *     window. There the output is identical to brute force: 53.10% of base64
+ *     instead of 53.31% on binaries, and 48.00% instead of 49.08% on static
  *     libraries, whose long zero runs flood the chains. The cost is speed:
  *     static libraries compress about 1.5x as slowly.
  *   - The cap bounds the worst case: each position costs at most 16 candidate
  *     comparisons, so no input can drag the encoder toward brute-force speed
- *     (256 candidates per position, 5-6x slower).
+ *     (256 candidates per position, about 5x slower).
  *   - Below 16, compression falls off: depth 8 is 0.2 points worse on text and
  *     0.4 on binaries; depth 4 is 1.2 and 1.7 points worse.
  * Speed and worst-case performance matter more here than the last point of
@@ -312,7 +342,7 @@ int b64z_encoder_write(struct b64z_encoder *e, const uint8_t *src, size_t n)
 
         if (fill == B64Z_ENC_BUF) {
             /* Full, so compress() left cur > ENC_BUF - MAX_COPY >= WINDOW,
-             * lit >= cur - (MAX_LITERAL - 1) (a full run is emitted at once)
+             * lit >= cur - (MAX_LITERAL - 1) (a full literal is emitted at once)
              * and ins >= cur - MAX_COPY (the last search). Both are within
              * the window, so dropping everything older than it loses neither
              * pending literals nor unindexed positions. */
@@ -442,23 +472,37 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
         d->hdr  = (uint8_t)v;
         d->acc  = 0;
         d->bits = 0;
-        if (v >= RUN_CODE) {                            /* ceil(8c/6) */
-            d->need = (uint8_t)(((v - (RUN_CODE - 2)) * 4 + 2) / 3);
+        if (v >= COPY_CODE) {
+            d->need = (uint8_t)((v >> 2) == LONG_LEN ? 2 : 1);
+        } else if (v == LONG_LIT) {                     /* sym[1] has the count */
+            d->need = 1;
+        } else if (v >= LIT_CODE) {                     /* 4 symbols per 3 bytes */
+            d->need = (uint8_t)(4 * (v - (LIT_CODE - 3)));
         } else if (v >= BYTE_CODE) {
-            /* A single byte. Its top 2 bits are here, so start the
-             * accumulator with them; sym[1] completes the byte. */
+            /* The byte's top 2 bits are here, so start the accumulator
+             * with them; sym[1] completes the byte. */
             d->need = 1;
             d->acc  = (uint16_t)(v & 3u);
             d->bits = 2;
-        } else {                                        /* copy */
-            d->need = (uint8_t)((v >> 2) == LONG_CODE ? 2 : 1);
+        } else {                                        /* the first byte's top 4 bits */
+            d->need = 2;
+            d->acc  = (uint16_t)v;
+            d->bits = 4;
         }
         return B64Z_OK;
     }
     d->need--;
 
-    if (d->hdr >= B64Z_COPY_CODES) {                    /* literal payload */
-        unsigned acc  = (unsigned)d->acc << 6 | v;      /* at most 10 bits */
+    if (d->hdr == LONG_LIT) {                           /* long literal, sym[1] */
+        /* From here on it reads like the fixed-length literals: bytes. */
+        if (v >> 4)
+            return B64Z_E_RESERVED;
+        d->hdr  = LIT_CODE;
+        d->need = (uint8_t)(4 * (v + LONG_LIT_MIN / 3));
+    } else if (d->hdr < COPY_CODE) {                    /* literal bytes */
+        /* acc holds at most 6 bits, so at most 12 with v. Every literal
+         * token ends with a whole byte, leaving acc empty. */
+        unsigned acc  = (unsigned)d->acc << 6 | v;
         unsigned bits = d->bits + 6u;
         if (bits >= 8) {
             bits -= 8;
@@ -467,8 +511,6 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
         }
         d->acc  = (uint16_t)acc;
         d->bits = (uint8_t)bits;
-        if (d->need == 0 && acc != 0)
-            return B64Z_E_PAD;
     } else if (d->need) {                               /* long copy, sym[1] */
         /* Check the offset now, at the symbol that is wrong, and keep
          * sym[1] for when sym[2] gives the length. */
@@ -477,9 +519,10 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
         d->acc = (uint16_t)v;
     } else {                                            /* copy, last symbol */
         unsigned code   = d->hdr >> 2u;
-        size_t   length = code == LONG_CODE ? B64Z_LONG_COPY + v
-                                            : code + B64Z_MIN_COPY;
-        size_t   offset = copy_offset(d, code == LONG_CODE ? d->acc : v);
+        size_t   length = code == LONG_LEN ? B64Z_LONG_COPY + v
+                        : code == LEN11    ? B64Z_LONG_COPY - 1
+                        : code - SHORT_LEN + B64Z_MIN_COPY;
+        size_t   offset = copy_offset(d, code == LONG_LEN ? d->acc : v);
         if (!offset)                    /* only a short copy can fail here */
             return B64Z_E_OFFSET;
         /* Byte at a time so overlapping copies replicate correctly. */

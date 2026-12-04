@@ -64,12 +64,12 @@ cli-check: b64z
 	 printf 'hello' | ./b64z -c | wc -l | grep -q '^ *1$$' && \
 	 printf 'hello' | ./b64z -c | ./b64z -d | grep -qx 'hello' && \
 	 { printf 'hello' | ./b64z -c; printf 'world' | ./b64z -c; } | ./b64z -d | grep -qx 'helloworld' && \
-	 printf 'sAAB' | ./b64z -d 2>&1 >/dev/null | grep -q 'padding' && \
-	 printf 'sAA' | ./b64z -d 2>&1 >/dev/null | grep -q 'cut short' && \
-	 printf 'pB' | ./b64z -d 2>&1 >/dev/null | grep -q 'without a checksum' && \
-	 printf 'pB=BW385' | ./b64z -d 2>&1 >/dev/null | grep -q 'checksum mismatch' && \
-	 printf 'pB=BW3' | ./b64z -d 2>&1 >/dev/null | grep -q 'checksum mismatch' && \
-	 printf 'pB=CW384' | ./b64z -d 2>&1 >/dev/null | grep -q 'length' && \
+	 printf 'Xg' | ./b64z -d 2>&1 >/dev/null | grep -q 'reserved' && \
+	 printf 'AA' | ./b64z -d 2>&1 >/dev/null | grep -q 'cut short' && \
+	 printf 'RB' | ./b64z -d 2>&1 >/dev/null | grep -q 'without a checksum' && \
+	 printf 'RB=BW385' | ./b64z -d 2>&1 >/dev/null | grep -q 'checksum mismatch' && \
+	 printf 'RB=BW3' | ./b64z -d 2>&1 >/dev/null | grep -q 'checksum mismatch' && \
+	 printf 'RB=CW384' | ./b64z -d 2>&1 >/dev/null | grep -q 'length' && \
 	 ./b64z -c < / 2>&1 >/dev/null | grep -q 'read error' && \
 	 ./b64z -c < b64z.c 2>&1 >/dev/full | grep -q 'write error' && \
 	 echo "cli-check: version, newline, round trip, joined streams and error reporting ok" || \

@@ -28,9 +28,9 @@ int main(void)
         printf("wrap-check: out of memory\n");
         return 1;
     }
-    memcpy(s, "pB", 2);
+    memcpy(s, "RB", 2);
     for (size_t k = 0; k < copies; k++)
-        memcpy(s + 2 + 3 * k, "kA/", 3);
+        memcpy(s + 2 + 3 * k, "YA/", 3);
     memcpy(s + 2 + 3 * copies, trailer, sizeof trailer - 1);
     ok = b64z_decode(s, n, out, sizeof out, &len) == B64Z_E_SPACE && len == SIZE_MAX;
     if (!ok)
