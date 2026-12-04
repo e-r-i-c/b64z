@@ -68,22 +68,23 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
 }
 ```
 
-- Size the encoder's buffer with `B64Z_MAX_ENCODED_LEN(n)`, as above, and the
-  output always fits. The macro is a constant expression, for static arrays. It
-  allows for the longest trailer, so it is up to 12 characters more than needed.
-  It evaluates `n` more than once and wraps for huge `n`. Elsewhere, use
-  `b64z_max_encoded_len(n)`, which evaluates `n` once and saturates at `SIZE_MAX`.
-- The decoded size isn't known in advance, so if `b64z_decode`'s buffer is too
-  small, it returns `B64Z_E_SPACE` with the length set to the size needed, as
+- Size `enc` with `B64Z_MAX_ENCODED_LEN`, as above, and the output always fits.
+  The macro is a constant expression, for static arrays. It allows for the
+  longest trailer, so it can be up to 12 characters more than needed. It evaluates
+  its argument more than once and wraps for huge sizes. Elsewhere, use the function
+  `b64z_max_encoded_len()`, which evaluates its argument once and saturates at
+  `SIZE_MAX`.
+- The decoded size isn't known in advance, so if `out` is too small,
+  `b64z_decode` returns `B64Z_E_SPACE` with `dec_len` set to the size needed, as
   above.
-- On a format error, `b64z_decode`'s length is the number of bytes decoded before
-  the error, and the first `cap` of them are in the buffer. `B64Z_E_CHECK` and
-  `B64Z_E_LENGTH` come from the trailer, so by then the whole stream has been
-  decoded, but it failed its check: don't trust those bytes.
+- On a format error, `dec_len` is the number of bytes decoded before the error,
+  and up to `out_cap` of them are in `out`. With `B64Z_E_CHECK` or
+  `B64Z_E_LENGTH`, the whole stream was decoded but failed its length or checksum
+  check, so don't trust what's in `out`.
 - `b64z_decoded_len()` validates a stream and reports its length without a buffer,
   but it is a full decode. Don't call it just to size a buffer.
-- A length that doesn't fit in a `size_t` gives `B64Z_E_SPACE` with the length set
-  to `SIZE_MAX`, from any of the three. Only 32-bit targets get there, but decoding
+- A length that doesn't fit in a `size_t` gives `B64Z_E_SPACE` with `enc_len` or
+  `dec_len` set to `SIZE_MAX`, from any of the three calls. Only 32-bit targets get there, but decoding
   gets there easily: long copies turn 3 characters into 75 bytes, so 172 MB of
   input can decode to 4 GiB. Stream such input instead.
 
