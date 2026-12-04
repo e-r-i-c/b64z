@@ -68,9 +68,14 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
 }
 ```
 
-- On `B64Z_E_SPACE`, the length out-parameter is the size the output needs. To
-  measure without writing, pass no buffer: `b64z_encode(src, n, NULL, 0, &len)`
-  sets `len` to the encoded length.
+- Size the encoder's buffer with `B64Z_MAX_ENCODED_LEN(n)`, as above, and the
+  output always fits. The macro is a constant expression, for static arrays. It
+  allows for the longest trailer, so it is up to 12 characters more than needed.
+  It evaluates `n` more than once and wraps for huge `n`. Elsewhere, use
+  `b64z_max_encoded_len(n)`, which evaluates `n` once and saturates at `SIZE_MAX`.
+- The decoded size isn't known in advance, so if `b64z_decode`'s buffer is too
+  small, it returns `B64Z_E_SPACE` with the length set to the size needed, as
+  above.
 - On a format error, `b64z_decode`'s length is the number of bytes decoded before
   the error, and the first `cap` of them are in the buffer. `B64Z_E_CHECK` and
   `B64Z_E_LENGTH` come from the trailer, so by then the whole stream has been
@@ -81,10 +86,6 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
   to `SIZE_MAX`, from any of the three. Only 32-bit targets get there, but decoding
   gets there easily: long copies turn 3 characters into 75 bytes, so 172 MB of
   input can decode to 4 GiB. Stream such input instead.
-- `B64Z_MAX_ENCODED_LEN(n)` is a constant expression for sizing static arrays. It
-  allows for the longest trailer, so it is up to 12 characters more than needed.
-  It evaluates `n` more than once and wraps for huge `n`. Elsewhere, use
-  `b64z_max_encoded_len(n)`, which evaluates `n` once and saturates at `SIZE_MAX`.
 
 ### Streaming
 

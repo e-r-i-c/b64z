@@ -117,9 +117,10 @@ const char *b64z_strerror(int err);
 
 /* ------------------------------------------------------------ one-shot API */
 
-/* Compress src[0..n) into dst (cap chars, not NUL-terminated).
- * *out_len receives the encoded length, also on B64Z_E_SPACE, so
- * b64z_encode(src, n, NULL, 0, &len) is a dry run that measures.
+/* Compress src[0..n) into dst (cap chars, not NUL-terminated), and put the
+ * encoded length in *out_len. Size dst with B64Z_MAX_ENCODED_LEN(n) or
+ * b64z_max_encoded_len(n) and it always fits; otherwise the result may be
+ * B64Z_E_SPACE, with *out_len the length needed.
  *
  * In this and the two calls below, a length too big for a size_t, which
  * only a 32-bit target can reach, gives B64Z_E_SPACE with *out_len set to
