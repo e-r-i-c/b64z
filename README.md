@@ -68,10 +68,13 @@ if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
 }
 ```
 
-- On `B64Z_E_SPACE` the length out-parameter holds the size needed, so
-  `b64z_encode(src, n, NULL, 0, &len)` measures without writing. On a format error,
-  `b64z_decode` reports how many bytes decoded before it. On `B64Z_E_CHECK` and
-  `B64Z_E_LENGTH`, that is all of them, and they can't be trusted.
+- On `B64Z_E_SPACE`, the length out-parameter is the size the output needs. To
+  measure without writing, pass no buffer: `b64z_encode(src, n, NULL, 0, &len)`
+  sets `len` to the encoded length.
+- On a format error, `b64z_decode`'s length is the number of bytes decoded before
+  the error, and the first `cap` of them are in the buffer. `B64Z_E_CHECK` and
+  `B64Z_E_LENGTH` come from the trailer, so by then the whole stream has been
+  decoded, but it failed its check: don't trust those bytes.
 - `b64z_decoded_len()` validates a stream and reports its length without a buffer,
   but it is a full decode. Don't call it just to size a buffer.
 - A length that doesn't fit in a `size_t` gives `B64Z_E_SPACE` with the length set
