@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* make wrap-check: the one-shot calls on a stream whose decoded length a
- * 32-bit size_t can't hold. It is valid: 4,294,967,326 bytes of 'A', as a
- * literal byte, 57,266,231 copies of 75 bytes at offset 1, and its trailer,
+ * 32-bit size_t can't hold. It is valid: 4,294,967,327 bytes of 'A', as a
+ * literal byte, 58,040,099 copies of 74 bytes at offset 1, and its trailer,
  * computed with a bitwise CRC outside the library. The calls must report
  * B64Z_E_SPACE with length SIZE_MAX rather than wrap: a wrapped count once
  * made b64z_decode return B64Z_OK with length 100. A format error would be
@@ -18,8 +18,8 @@ int main(void)
     printf("wrap-check: skipped, size_t is wider than 32 bits\n");
     return 0;
 #else
-    static const char trailer[] = "=+gggggEwuVJ";
-    size_t copies = 57266231, n = 2 + 3 * copies + sizeof trailer - 1, len;
+    static const char trailer[] = "=/gggggEn4Ne";
+    size_t copies = 58040099, n = 2 + 3 * copies + sizeof trailer - 1, len;
     uint8_t out[100];
     char *s = malloc(n);
     int ok;

@@ -73,11 +73,11 @@ Before pushing:
 - **The encoder searches every position,** even where a repeat copy will win,
   because the search is what indexes the hash chains, and the buffer slide in
   `b64z_encoder_write` relies on the unindexed positions being recent. Skipping
-  the search when a repeat copy was as long as it could be (a 66-byte one, or
+  the search when a repeat copy was as long as it could be (a 74-byte one, or
   the rest of the input) let `ins` fall more than a window behind during long
   runs and wrap on the slide: output stayed valid, but positions went missing
   from the chains, so the whole-chain search no longer matched brute force,
-  and it saved little time. A test in `test.c` (410 bytes of period 5, then
+  and it saved little time. A test in `test.c` (375 bytes of period 5, then
   "cde") catches it.
 - **The reference encoder in `test.c` is the spec.** Brute-force output must match
   it byte for byte. If the format changes, change the reference encoder
@@ -95,7 +95,7 @@ Before pushing:
   because they report it as one. It stops at `SIZE_MAX` instead of wrapping, and
   that value means `B64Z_E_SPACE` whatever the buffer size. A wrapped count once
   made `b64z_decode` return `B64Z_OK` with length 100 for a valid 4 GiB stream,
-  which 172 MB of long copies decode to; `wrap-check` reproduces it.
+  which 174 MB of long copies decode to; `wrap-check` reproduces it.
 - **Configuration that changes struct layout must be part of the symbol names.**
   `B64Z_HASH_BITS` and `B64Z_ENC_BUF` are pasted into the encoder function names
   through `B64Z_ABI()`, so mismatched builds fail to link instead of corrupting
@@ -226,9 +226,9 @@ Before pushing:
   through the 32-bit CLI (`-c | -d`) and compares input and output checksums. The
   data alternates 1–8 random bytes (values 0–15) with copies of 3–75 bytes from
   1–256 back, so copies and long copies occur everywhere, including across the
-  4 GiB mark. Last run on the repeat copy (`format/literal-packing`):
-  identical, 81 s, ending in the length field `gggggwE` (77 s with the long
-  literal, 87 s on the trailer format at commit `47a22d8`, 70 s at commit
+  4 GiB mark. Last run on copies of 2–74 (`format/literal-packing`):
+  identical, 81 s, ending in the length field `gggggwE` (also 81 s with the
+  repeat copy of 3–66, 77 s with the long literal, 87 s on the trailer format at commit `47a22d8`, 70 s at commit
   `94c0c26`, before the trailer). The
   generator was rewritten from this description for that run.
   Re-run it after any change to the format or the decoder's counters.
@@ -256,14 +256,17 @@ Before pushing:
   streams made independent. `sym[0]` 0–15 is a 2-byte literal (`00xxxx xxxxyy
   yyyyyy`, 3 symbols), 16–19 a 1-byte literal (`0100xx xxxxxx`), 20–22
   literals of 9, 12 and 15 bytes, and 23 a repeat copy (`010111 llllll`) of
-  3–66 bytes from the offset of the stream's last ordinary copy, or 1 before
-  any. Copies keep their costs: 24–27 long (`0110oo oooooo llllll`, 12–75),
-  28–31 length 11, 32–63 lengths 3–10 (`1llloo oooooo`). Every token is whole
+  11–74 bytes from the offset of the stream's last ordinary copy, or 1 before
+  any. Ordinary copies are 24–27 long (`0110oo oooooo llllll`, 11–74), 28–31
+  length 10, 32–63 lengths 2–9 (`1llloo oooooo`). Every token is whole
   symbols, so there is no padding. The encoder writes each literal stretch (at
   most 15 bytes at a time) as its largest multiple of 3 if that is at least 9,
   then 2-byte tokens, then at most one 1-byte token. It takes a repeat copy
-  when that covers at least as many bytes per symbol as the longest ordinary
-  copy (repeat × cost ≥ ordinary × 2, cost 2 or 3). Both coders keep the
+  when that is at least 11 bytes and covers at least as many bytes per symbol
+  as the longest ordinary copy (repeat × 3 ≥ ordinary × 2); otherwise, when
+  the match at the previous offset is as long as the longest, it copies from
+  there, keeping the offset. It never writes a 2-byte copy after 5, 7 or 10
+  pending literal bytes (see the worst case below). Both coders keep the
   previous offset as `uint8_t last` (offset − 1, so zeroed state means 1).
   - **Literal codes.** The owner noticed the old 2-byte run cost the same as
     two single bytes (4 symbols), and proposed this layout with 3-, 6- and
@@ -275,6 +278,35 @@ Before pushing:
     (18–63; commits `cd88d49` and `581071e`), then asked what dropping code 23
     would cost (+0.03 text, +0.09 binaries, +0.15 static libraries) and had it
     replaced with the repeat copy.
+  - **Copies of 2–74.** The owner pointed out that the repeat copy of 3–66
+    gained nothing over the 2-symbol ordinary copies of 3–11, so it should
+    cover 12–75, and asked for copy lengths to shift down to 2–74 to save
+    bits. Every copy length went down by one, so the repeat copy covers
+    11–74 and 2-byte copies exist; the hash covers 2 bytes instead of 3.
+    Measured on the same files in one batch against the repeat copy of
+    3–66 (commit `9cf358d`), default build: text 43.40% → 40.86%, binaries
+    52.64% → 51.24%, static libraries 48.74% → 47.97%; brute force 43.39 →
+    40.84, 52.48 → 50.94, 47.85 → 46.92. Brute force compresses faster (1.11
+    → 0.89 s on text, 2.20 → 1.94 s on binaries, 1.09 → 1.01 s on static
+    libraries); the hash builds are unchanged within noise (default 0.21 →
+    0.20 s and 0.48 → 0.48 s). Decompression unchanged (149 and 133 MB/s).
+    No state changes in any build (`ENC_BUF` 331 → 330 falls in padding).
+    Code and constants at `-Os`: x86-64 3,662 → 3,657 B, 32-bit x86 3,772 →
+    3,775, Cortex-M0 3,028 → 3,112, Cortex-M3 3,116 → 3,176, RISC-V 3,796 →
+    3,828. Stack unchanged by both methods. Hash tables: 4 bits 41.69 /
+    51.83 / 48.31, 8 bits 40.85 / 51.19 / 47.94, 12 bits 40.85 / 51.17 /
+    47.93. Depth 8 is 0.2 points worse on text and 0.4 on binaries, depth 4
+    1.6 on both; depth 256 still equals brute force byte for byte, and
+    compresses static libraries 1.9x as slowly as depth 16.
+    - The tie-break (an ordinary copy at the previous offset when it is as
+      long as the longest) matters: without it, a repeat copy limited to
+      11–74 measured 0.06–0.18 points worse than one of 3–66.
+    - The skip rule keeps the worst case: a 2-byte copy after 5, 7 or 10
+      literal bytes costs 10 symbols for 7 bytes, 13 for 9 or 17 for 12,
+      over the 1.4 per byte of a full literal, and repeating such pairs
+      would raise the bound to ⌊(13n + 8)/9⌋. With the rule, dynamic
+      programming up to n = 20,000 keeps ⌊(21n + 18)/15⌋ (tight at 19,999).
+      It costs no ratio: without it, output is 0.03–0.05 points larger.
   - **Joined streams,** at the same time: "copies shouldn't ever happen across
     joined streams." Both coders reset history and the previous offset at each
     trailer (see the invariant above); before, the window ran on.
@@ -303,7 +335,8 @@ Before pushing:
     by dynamic programming over n up to 20,000, is ⌊(21n + 18)/15⌋, tight at
     80% of lengths and never more than 1 above the true worst. Repeat copies
     cost no more than ordinary ones of the same length, so they don't change
-    it. `test.c` repeats the dynamic programming with the reference encoder's
+    it. Since copies of 2–74, this needs the encoder's skip rule (above):
+    the test's dynamic programming leaves out the 2-byte copies it skips. `test.c` repeats the dynamic programming with the reference encoder's
     literal costs up to 2,000 bytes. (With a cap of 111, a 19-byte literal and
     a 3-byte copy repeated beat a full literal, so the bound has to come from
     the mix.)
@@ -311,8 +344,8 @@ Before pushing:
     truncations inside the tokens (100 B–10 KB pieces) were all rejected, as
     on `main`. Without it, the tokens would decode cleanly to wrong data more
     often than on `main`, since padding no longer catches anything:
-    substitutions 98% (`main` 88–89%), truncations 25–34% (`main` 17–27%), same
-    harness.
+    substitutions 97% (`main` 88–89%), truncations 38–40% (`main` 17–27%), same
+    harness. Copies of 2–74 raised truncations from 25–34%.
   - **Found while implementing:** skipping the match search when a repeat copy
     was as long as it could be broke the hash chains (see the invariant on
     searching every position). The decoder's copy loop is shared by both kinds

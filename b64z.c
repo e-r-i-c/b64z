@@ -10,12 +10,11 @@ enum {
     PAIR_CODE   = 0,                /* + the first byte's top 4 bits       */
     BYTE_CODE   = 16,               /* + the byte's top 2 bits             */
     LIT_CODE    = 20,               /* + count/3 - 3, count 9, 12 or 15    */
-    REP_CODE    = 23,               /* sym[1] = length - 3                 */
-    REP_MAX     = B64Z_MIN_COPY + 63,
+    REP_CODE    = 23,               /* sym[1] = length - 11                */
     COPY_CODE   = 24,
-    LONG_LEN    = COPY_CODE >> 2,   /* length code 6: 12 + sym[2]          */
-    LEN11       = LONG_LEN + 1,     /* length code 7: 11                   */
-    SHORT_LEN   = LEN11 + 1,        /* length codes 8..15: code - 5, 3..10 */
+    LONG_LEN    = COPY_CODE >> 2,   /* length code 6: 11 + sym[2]          */
+    LEN10       = LONG_LEN + 1,     /* length code 7: 10                   */
+    SHORT_LEN   = LEN10 + 1,        /* length codes 8..15: code - 6, 2..9  */
     MARK        = 64,               /* '='                                 */
     CRC_SYMS    = 4,                /* checksum symbols                    */
     LENGTH_MAX  = 13                /* length symbols, at most             */
@@ -35,7 +34,7 @@ CHECK_FORMAT(lit_codes,   PAIR_CODE + 16 == BYTE_CODE && BYTE_CODE + 4 == LIT_CO
                           LIT_CODE + 3 == REP_CODE && REP_CODE + 1 == COPY_CODE);
 CHECK_FORMAT(lit_counts,  3 * (REP_CODE - 1 - (LIT_CODE - 3)) == B64Z_MAX_LITERAL);
 CHECK_FORMAT(copy_codes,  63 >> 2 == SHORT_LEN + (B64Z_LONG_COPY - 2 - B64Z_MIN_COPY) &&
-                          LEN11 == SHORT_LEN - 1 && B64Z_LONG_COPY + 63 == B64Z_MAX_COPY);
+                          LEN10 == SHORT_LEN - 1 && B64Z_LONG_COPY + 63 == B64Z_MAX_COPY);
 /* A full 15-byte literal, then the bound's 18/15 for literals between
  * copies (1), then the longest trailer. */
 CHECK_FORMAT(bound_full,  B64Z_MAX_ENCODED_LEN(B64Z_MAX_LITERAL) ==
@@ -169,7 +168,7 @@ static void emit_copy(struct b64z_encoder *e, size_t offset, size_t length)
 {
     size_t v    = offset - 1;                           /* 8 bits */
     size_t code = length >= B64Z_LONG_COPY     ? LONG_LEN
-                : length == B64Z_LONG_COPY - 1 ? LEN11
+                : length == B64Z_LONG_COPY - 1 ? LEN10
                 : length - B64Z_MIN_COPY + SHORT_LEN;
 
     enc_put(e, code << 2 | v >> 6);                     /* 24..63 */
@@ -215,26 +214,26 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
  *
  * This deliberately gives up a little compression for speed and a bounded
  * worst case. Measured at the default 6 bits on the README's test data:
- *   - Text stops improving at 16: deeper search finds nothing better.
+ *   - Text barely improves past 16: 0.02 points at most.
  *   - Binaries keep improving up to 256, the most a chain can hold within the
- *     window. There the output is identical to brute force: 52.48% of base64
- *     instead of 52.64% on binaries, and 47.85% instead of 48.74% on static
+ *     window. There the output is identical to brute force: 50.94% of base64
+ *     instead of 51.24% on binaries, and 46.92% instead of 47.97% on static
  *     libraries, whose long zero runs flood the chains. The cost is speed:
- *     static libraries compress about 1.5x as slowly.
+ *     static libraries compress about 1.9x as slowly.
  *   - The cap bounds the worst case: each position costs at most 16 candidate
  *     comparisons, so no input can drag the encoder toward brute-force speed
- *     (256 candidates per position, about 5x slower).
+ *     (256 candidates per position, about 4x slower).
  *   - Below 16, compression falls off: depth 8 is 0.2 points worse on text and
- *     binaries; depth 4 is 1.2 points worse on both.
+ *     0.4 on binaries; depth 4 is 1.6 points worse on both.
  * Speed and worst-case performance matter more here than the last point of
  * ratio, so the depth is not a build option. */
 enum { HASH_DEPTH = 16 };
 
-/* Hash of the 3 bytes at p, an index into head[] below 2^B64Z_HASH_BITS.
- * Three bytes is the shortest copy, so any match of B64Z_MIN_COPY or more
- * bytes starts with the same 3 bytes and is found under the same hash.
+/* Hash of the 2 bytes at p, an index into head[] below 2^B64Z_HASH_BITS.
+ * Two bytes is the shortest copy, so any match of B64Z_MIN_COPY or more
+ * bytes starts with the same 2 bytes and is found under the same hash.
  *
- * Multiplicative hashing (Knuth, TAOCP vol. 3, 6.4): the bytes as a 24-bit
+ * Multiplicative hashing (Knuth, TAOCP vol. 3, 6.4): the bytes as a 16-bit
  * number, times 2654435761 (0x9E3779B1, a prime near 2^32 divided by the
  * golden ratio), mod 2^32. Each input bit affects only the product's bits
  * at or above its own, so the low bits of the product depend on the low
@@ -244,11 +243,11 @@ enum { HASH_DEPTH = 16 };
  * could exceed the table.
  *
  * Collisions only cost speed: match_len checks every candidate. Callers
- * keep p + 2 inside buf: a searched position has at least B64Z_MIN_COPY
+ * keep p + 1 inside buf: a searched position has at least B64Z_MIN_COPY
  * bytes of lookahead, and every indexed position lies before one. */
-static unsigned hash3(const uint8_t *p)
+static unsigned hash2(const uint8_t *p)
 {
-    uint32_t v = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+    uint32_t v = (uint32_t)p[0] << 8 | p[1];
     return (uint32_t)(v * 2654435761u) >> (32 - B64Z_HASH_BITS);
 }
 
@@ -268,13 +267,13 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
      * contents never depend on how the input was chunked. */
     for (size_t k = e->ins; k < i; k++) {
         size_t   p = (size_t)e->base + k;
-        unsigned h = hash3(e->buf + k);
+        unsigned h = hash2(e->buf + k);
         e->prev[p % B64Z_WINDOW] = e->head[h];
         e->head[h] = (uint8_t)p;
     }
     e->ins = (uint16_t)i;
 
-    c = e->head[hash3(e->buf + i)];
+    c = e->head[hash2(e->buf + i)];
     /* Walk at most HASH_DEPTH candidates, nearest first. */
     for (unsigned d = 0; d < HASH_DEPTH && best < max_len; d++) {
         size_t off = (uint8_t)(pos - c);
@@ -299,13 +298,21 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
 /* Greedy parse. Until the final call, only encode positions with a full
  * B64Z_MAX_COPY bytes of lookahead, so chunking cannot change any decision.
  *
- * At each position, a repeat copy (from the previous copy's offset) is
- * taken if it covers at least as many bytes per symbol as the longest
- * normal copy: it costs 2 symbols, a normal copy 2 or 3. The search runs
- * at every position even so: it indexes the positions before it, and a
- * slide in b64z_encoder_write relies on that. Every stream starts with
- * offset 1 (e->last 0), which needs a byte of history: before any slide,
- * a buf index is a stream position. */
+ * At each position, rep is the match at the previous copy's offset. Of 11
+ * bytes or more, it is a repeat copy, taken if it covers at least as many
+ * bytes per symbol as the longest match: 2 symbols against 2 or 3. If
+ * not, but it is as long as the longest match, it is copied as a normal
+ * copy, so the offset stays the previous one for later repeat copies.
+ * The search runs at every position even so: it indexes the positions
+ * before it, and a slide in b64z_encoder_write relies on that. Every
+ * stream starts with offset 1 (e->last 0), which needs a byte of history:
+ * before any slide, a buf index is a stream position.
+ *
+ * A 2-byte copy is skipped when 5, 7 or 10 literal bytes are pending.
+ * There, literals ending at the copy cost so much per byte that the copy
+ * can't make up for them, and the output could exceed 21 symbols per 15
+ * bytes, the cost of a full literal, which B64Z_MAX_ENCODED_LEN assumes.
+ * test.c checks this against every mix of literals and copies. */
 static void compress(struct b64z_encoder *e, int final)
 {
     size_t fill = e->fill, cur = e->cur, lit = e->lit;
@@ -317,19 +324,25 @@ static void compress(struct b64z_encoder *e, int final)
         if (max_len >= B64Z_MIN_COPY) {
             len = find_match(e, cur, max_len, &off);
             if (e->last < cur)
-                rep = match_len(e->buf, cur, (size_t)e->last + 1,
-                                max_len < REP_MAX ? max_len : REP_MAX);
+                rep = match_len(e->buf, cur, (size_t)e->last + 1, max_len);
         }
-        if (rep >= B64Z_MIN_COPY &&
-            (!len || rep * (len >= B64Z_LONG_COPY ? 3 : 2) >= len * 2)) {
+        if (rep >= B64Z_LONG_COPY && rep * 3 >= len * 2) {
+            off = 0;                                    /* a repeat copy */
+            len = rep;
+        } else if (rep >= B64Z_MIN_COPY && rep >= len) {
+            off = (size_t)e->last + 1;
+            len = rep;
+        }
+        if (len == 2 && (cur - lit == 5 || cur - lit == 7 || cur - lit == 10))
+            len = 0;
+        if (len) {
             emit_literals(e, lit, cur);
-            enc_put(e, REP_CODE);
-            enc_put(e, rep - B64Z_MIN_COPY);                /* 0..63 */
-            cur += rep;
-            lit  = cur;
-        } else if (len) {
-            emit_literals(e, lit, cur);
-            emit_copy(e, off, len);
+            if (off) {
+                emit_copy(e, off, len);
+            } else {
+                enc_put(e, REP_CODE);
+                enc_put(e, len - B64Z_LONG_COPY);       /* 0..63 */
+            }
             cur += len;
             lit  = cur;
         } else if (++cur - lit == B64Z_MAX_LITERAL) {
@@ -547,11 +560,11 @@ static int dec_symbol(struct b64z_decoder *d, unsigned v)
         unsigned code = d->hdr >> 2u;
         size_t   length, offset;
         if (d->hdr == REP_CODE) {                       /* from the previous offset */
-            length = v + B64Z_MIN_COPY;
+            length = v + B64Z_LONG_COPY;
             offset = d->last < d->have ? (size_t)d->last + 1 : 0;
         } else {
             length = code == LONG_LEN ? B64Z_LONG_COPY + v
-                   : code == LEN11    ? B64Z_LONG_COPY - 1
+                   : code == LEN10    ? B64Z_LONG_COPY - 1
                    : code - SHORT_LEN + B64Z_MIN_COPY;
             offset = copy_offset(d, code == LONG_LEN ? d->acc : v);
         }
