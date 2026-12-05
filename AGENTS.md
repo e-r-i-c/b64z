@@ -471,11 +471,11 @@ Before pushing:
 
 ## Review history
 
-The code has had eight adversarial reviews, written in the style of Linus Torvalds
+The code has had nine adversarial reviews, written in the style of Linus Torvalds
 at the owner's request. The first two were on the 1–32 / 3–18 format's code, the
 third on the 1–24 / 3–12 format's, the fourth on the format before the trailer,
-the fifth to seventh on the trailer, while it was on `experiment/crc24`, and the
-eighth on copies of 2–74 on `format/literal-packing`. All their bugs and nits
+the fifth to seventh on the trailer, while it was on `experiment/crc24`, the
+eighth on copies of 2–74 on `format/literal-packing`, and the ninth on the tests. All their bugs and nits
 are fixed, and the fixes carried over to the current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
@@ -539,5 +539,40 @@ are fixed, and the fixes carried over to the current format:
   `wrap-check` building 174 MB of long copies where 116 MB of repeat copies
   do, and now cover the repeat path past 4 GiB; the repeat-copy meaning of
   `off == 0` undocumented. Code at `-Os` 4–12 B smaller on every target.
+- **Ninth review** (`format/literal-packing`, the tests): judged by mutation
+  analysis. 343 one-token changes to `b64z.c` (comparisons flipped, constants
+  off by one, statements deleted), each run against the default and
+  brute-force builds: 294 were caught, 44 survived. Of the survivors, 11 were
+  real gaps, now each caught by a new test and checked against its mutant:
+  - the hash finder was only tested for valid output, never good output:
+    unlinked chains, a chain walk that never advances, or `base` not moved on
+    a slide all passed. Now hash builds from 4 bits up must come within 0.5%
+    of the reference encoder's total size over every round trip (measured
+    0.18% at 4 bits, 0.04% from 6; those mutants 1.7–3.2%), and must match it
+    on copies from exactly 256 back, which two other mutants broke;
+  - the repeat copy's cost rule (`rep * 3 >= len * 2`) had no boundary test:
+    three changes to it survived even brute force. Now 12 against 18 bytes
+    must be a repeat copy and 11 against 17 an ordinary one;
+  - nothing checked that `b64z_encoder_write` delivers its output before
+    returning, that `finish` resets the encoder's previous offset (the
+    joined-stream test's data never set one), or that no callback gets 0
+    bytes.
+
+  Also: the garbage-decoding loop checked nothing without sanitizers; it now
+  compares one-shot decoding with streaming a character at a time (error,
+  length and bytes). `cli-check` never sent a CR; it now decodes CRLF-wrapped
+  output. The zero-run sample's expected length, a number pinning the
+  reference encoder that was updated by hand at every format change, is
+  gone, with its history comment. Runtime unchanged (6 s default, 22 s brute
+  force, under sanitizers). The other 33 survivors are left: 19 change
+  nothing observable; 9 only change how far or how well the hash finder
+  searches (depth 15, 17 or unbounded, the hash multiplier, its staleness
+  checks): depth 15 or 17 moves the total by 0.002%, and catching these would
+  mean pinning the hash function's exact output; 5
+  leave stale hash tables after `finish`, which the distance check makes
+  almost unreachable. Some of the equivalent ones are code with no
+  observable effect (the decoder clearing `acc` and `bits` at each token,
+  `b64z_decoder_finish` flushing after `write` already has), left for the
+  owner to decide.
 
 Its one remaining design question is open decision 1 above.

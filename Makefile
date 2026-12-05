@@ -56,14 +56,16 @@ abi-check:
 	fi; rm -f abi-*.o abi-ok; echo "abi-check: matching build linked, mismatched one refused"
 
 # The CLI must print its version, end its output with a newline, round-trip
-# through a pipe, decode concatenated outputs as one, and tell read errors,
-# write errors, bad input, a copy with no history, a cut-off token, a
-# missing trailer, a wrong length and a bad or cut-off trailer apart.
+# through a pipe, decode concatenated outputs as one and input wrapped into
+# CRLF lines, and tell read errors, write errors, bad input, a copy with no
+# history, a cut-off token, a missing trailer, a wrong length and a bad or
+# cut-off trailer apart.
 cli-check: b64z
 	@./b64z -V | grep -qx 'b64z [0-9]*\.[0-9]*\.[0-9]*' && \
 	 printf 'hello' | ./b64z -c | wc -l | grep -q '^ *1$$' && \
 	 printf 'hello' | ./b64z -c | ./b64z -d | grep -qx 'hello' && \
 	 { printf 'hello' | ./b64z -c; printf 'world' | ./b64z -c; } | ./b64z -d | grep -qx 'helloworld' && \
+	 printf 'hello' | ./b64z -c | fold -w 3 | sed 's/$$/\r/' | ./b64z -d | grep -qx 'hello' && \
 	 printf 'XA' | ./b64z -d 2>&1 >/dev/null | grep -q 'before the start' && \
 	 printf 'AA' | ./b64z -d 2>&1 >/dev/null | grep -q 'cut short' && \
 	 printf 'RB' | ./b64z -d 2>&1 >/dev/null | grep -q 'without a checksum' && \
@@ -72,7 +74,7 @@ cli-check: b64z
 	 printf 'RB=CW384' | ./b64z -d 2>&1 >/dev/null | grep -q 'length' && \
 	 ./b64z -c < / 2>&1 >/dev/null | grep -q 'read error' && \
 	 ./b64z -c < b64z.c 2>&1 >/dev/full | grep -q 'write error' && \
-	 echo "cli-check: version, newline, round trip, joined streams and error reporting ok" || \
+	 echo "cli-check: version, newline, round trip, joined streams, CRLF and error reporting ok" || \
 	 { echo "cli-check: FAIL"; exit 1; }
 
 # The one-shot calls on a 4 GiB stream, whose length a 32-bit size_t can't

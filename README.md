@@ -357,16 +357,22 @@ tests cover:
   in chunks of 1 to 4,096 characters
 - 20,000 streams with one character changed, none of which may decode to wrong data
 - copy offsets at the edge of available history, and repeat copies' offsets
-- callback batching and failure
+- callback batching and failure, no empty callbacks, and output delivered before
+  each `write` returns
+- the encoder's rules at their boundaries: a repeat copy against a longer
+  ordinary one, the previous offset winning ties, and 2-byte copies skipped
 - worst-case sizes, and the size bound against every mix of literals and copies the
   encoder can write, up to 2,000 bytes
 - thousands of random round trips, including streaming in random chunk sizes, which
   must match one-shot output byte for byte
-- brute-force output matching an independent reference encoder
-- 200,000 random strings fed to the decoder
+- brute-force output matching an independent reference encoder, and hash builds
+  from 4 bits up matching it where they must (copies from exactly 256 back) and
+  coming within 0.5% of its size over all the round trips
+- 200,000 random strings fed to the decoder, one-shot and a character at a time,
+  which must agree on the error, the length and the bytes
 
 It also checks that a mismatched build fails to link, and the CLI's newline, round
-trip, joined streams and error reporting. On 32-bit builds, it decodes a valid
+trip, joined streams, CRLF-wrapped input and error reporting. On 32-bit builds, it decodes a valid
 4 GiB stream through the one-shot calls, whose length then doesn't fit in a
 `size_t`; that takes about a minute.
 

@@ -136,8 +136,10 @@ static size_t ref_encode_parts(const uint8_t *s, const size_t *cut, size_t ncut,
 
 /* ---- Growable-in-place test sink with optional failure injection. */
 struct sink { unsigned char *p; size_t len; int calls, fail_at, short_calls; };
+static int empty_calls;      /* callbacks with no data: there must be none */
 static int sink_put(struct sink *s, const void *d, size_t n)
 {
+    empty_calls += n == 0;
     if (++s->calls == s->fail_at) return 1;
     if (n < B64Z_ENC_OUT) s->short_calls++;
     memcpy(s->p + s->len, d, n); s->len += n;
@@ -209,6 +211,10 @@ static size_t encode_parts(const size_t *cut, size_t ncut, size_t max, char *o)
     return s.len;
 }
 
+/* Total encoded size of every roundtrip(), by the library and by the
+ * reference, for the check that hash finders stay close to brute force. */
+static size_t total_lib, total_ref;
+
 static void roundtrip(size_t n)
 {
     size_t elen, dlen, need, rlen = ref_encode(src, n, ref);
@@ -217,6 +223,8 @@ static void roundtrip(size_t n)
     CHECK(b64z_encode(src, n, NULL, 0, &need) == B64Z_E_SPACE);  /* never empty */
     CHECK(b64z_encode(src, n, enc, sizeof enc, &elen) == B64Z_OK);
     CHECK(elen == need);
+    total_lib += elen;
+    total_ref += rlen;
     if (!B64Z_HASH_BITS) CHECK(elen == rlen && memcmp(enc, ref, rlen) == 0);
     memcpy(ref, enc, elen); rlen = elen;  /* one-shot output is the reference below */
     CHECK(elen <= B64Z_MAX_ENCODED_LEN(n));
@@ -323,6 +331,29 @@ int main(void)
     CHECK(encodes_as(src, 13, "GFiYBA"));   /* copy 11 @2: 0110 00, 1, 0 */
     CHECK(encodes_as(src, 76, "GFiYB/"));   /* copy 74 @2: 0110 00, 1, 63 */
 
+    /* A repeat copy against a longer ordinary copy, at the boundary of
+     * the cost rule. X (L bytes) at 0, its first r bytes and 'z' at 30, X
+     * again at 60: there the previous offset, 30, matches r bytes and 60
+     * matches L. 12 against 18 covers exactly 2/3 as many bytes per
+     * symbol, so it is a repeat copy ("XB"); 11 against 17 is less, so the
+     * ordinary copy wins ("Y7G"). Every finder from 4 bits up finds both,
+     * as the reference does. */
+    {
+        static const size_t rl[2][2] = { { 12, 18 }, { 11, 17 } };
+        for (size_t t = 0; t < 2; t++) {
+            size_t r = rl[t][0], L = rl[t][1], n = 60 + L + 1, refl;
+            for (size_t k = 0; k < n; k++) src[k] = (uint8_t)(0x80 + k);
+            for (size_t k = 0; k < L; k++) src[k] = src[60 + k] = (uint8_t)('A' + k);
+            for (size_t k = 0; k < r; k++) src[30 + k] = (uint8_t)('A' + k);
+            src[30 + r] = 'z';
+            refl = ref_encode(src, n, ref);
+            CHECK(strstr(ref, t ? "Y7G" : "XB") != NULL);
+            if (!B64Z_HASH_BITS || B64Z_HASH_BITS >= 4)
+                CHECK(b64z_encode(src, n, enc, sizeof enc, &len) == B64Z_OK &&
+                      len == refl && memcmp(enc, ref, refl) == 0);
+        }
+    }
+
     /* A 2-byte copy follows 2 to 10 pending literal bytes, except 5, 7
      * and 10: there the bytes stay literals. "ab" repeats after k bytes. */
     {
@@ -387,10 +418,7 @@ int main(void)
         CHECK(enc[21] >= 'Q' && enc[21] <= 'T' && enc[23] == '=');
     }
 
-    /* A sample with long zero runs: 89 chars of tokens before long copies,
-     * 69 with them, 66 before the packed literals, 65 before repeat copies,
-     * 64 before 2-byte copies, 61 now with brute force (hash finders may
-     * find less), plus the trailer. */
+    /* A sample with long zero runs. */
     {
         static const uint8_t z[224] = {
             [0x40] = 0x60, [0x44] = 0xe0, [0x48] = 0x02, [0x49] = 0x40,
@@ -402,8 +430,6 @@ int main(void)
         };
         memcpy(src, z, sizeof z);
         roundtrip(sizeof z);
-        b64z_encode(src, sizeof z, enc, sizeof enc, &len);
-        if (!B64Z_HASH_BITS) CHECK(len == 61 + 7);       /* "=", "gH", 4 */
     }
 
     /* Every finder searches every position, so it indexes every position,
@@ -552,20 +578,22 @@ int main(void)
         CHECK(k.len == 20 && memcmp(s, "GhlGxsRv=FZvzf=AYWnT", 20) == 0);
         CHECK(b64z_decode(s, k.len, dec, sizeof dec, &len) == B64Z_OK && len == 5);
 
+        /* "abcde", then a copy of 11 from 5 back, which makes 5 the
+         * previous offset; the second stream must not inherit it. */
         k = (struct sink){ (unsigned char *)s, 0, 0, 0, 0 };
         b64z_encoder_init(&e, sink_chars, &k);
-        b64z_encoder_write(&e, (const uint8_t *)"abcdefgh", 8);
+        b64z_encoder_write(&e, (const uint8_t *)"abcdeabcdeabcdea", 16);
         CHECK(b64z_encoder_finish(&e) == B64Z_OK);
-        b64z_encoder_write(&e, (const uint8_t *)"abcdefgh", 8);
+        b64z_encoder_write(&e, (const uint8_t *)"abcdeabcdeabcdea", 16);
         CHECK(b64z_encoder_finish(&e) == B64Z_OK);
-        b64z_encode((const uint8_t *)"abcdefgh", 8, w, sizeof w, &wl);
+        b64z_encode((const uint8_t *)"abcdeabcdeabcdea", 16, w, sizeof w, &wl);
         CHECK(k.len == 2 * wl && memcmp(s, w, wl) == 0 && memcmp(s + wl, w, wl) == 0);
-        CHECK(b64z_decode(s, k.len, dec, sizeof dec, &len) == B64Z_OK && len == 16 &&
-              memcmp(dec, "abcdefghabcdefgh", 16) == 0);
+        CHECK(b64z_decode(s, k.len, dec, sizeof dec, &len) == B64Z_OK && len == 32 &&
+              memcmp(dec, "abcdeabcdeabcdeaabcdeabcdeabcdea", 32) == 0);
         sl = append(w, wl, "0H", "abcdefg", 7);    /* copy 7 @8, into the first */
-        CHECK(b64z_decode(w, sl, dec, sizeof dec, &len) == B64Z_E_OFFSET && len == 8);
+        CHECK(b64z_decode(w, sl, dec, sizeof dec, &len) == B64Z_E_OFFSET && len == 16);
         sl = append(w, wl, "XA", NULL, 0);         /* repeat copy @1, likewise */
-        CHECK(b64z_decode(w, sl, dec, sizeof dec, &len) == B64Z_E_OFFSET && len == 8);
+        CHECK(b64z_decode(w, sl, dec, sizeof dec, &len) == B64Z_E_OFFSET && len == 16);
         sl = append(w, 0, "GFigB", "abab", 4);     /* copy @2, then a stream */
         sl = append(w, sl, "GFiXA", "abbbbbbbbbbbb", 13);  /* whose repeat is @1 */
         CHECK(b64z_decode(w, sl, dec, sizeof dec, &len) == B64Z_OK && len == 17 &&
@@ -644,6 +672,16 @@ int main(void)
         b64z_encoder_write(&e, src, 5000);
         CHECK(b64z_encoder_finish(&e) == B64Z_OK);
         CHECK(s.short_calls <= 2 && s.calls >= (int)(s.len / B64Z_ENC_OUT));
+    }
+
+    /* _write delivers what it has encoded before returning. 89 bytes that
+     * never repeat: the first 15, with 74 bytes of lookahead after them,
+     * are a full literal, 21 characters, and nothing else is decided. */
+    {
+        struct b64z_encoder e; struct sink s = { (unsigned char *)enc, 0, 0, 0, 0 };
+        for (size_t k = 0; k < 89; k++) src[k] = (uint8_t)(k * 37 + 11);
+        b64z_encoder_init(&e, sink_chars, &s);
+        CHECK(b64z_encoder_write(&e, src, 89) == B64Z_OK && s.len == 21 && s.calls == 1);
     }
 
     /* Size function evaluates its argument once and agrees with the macro. */
@@ -762,6 +800,17 @@ int main(void)
               len + 13 - (size_t)ref_length_syms(n) <= B64Z_MAX_ENCODED_LEN(n));
     }
 
+    /* The same bytes repeat from 256 on, so the only copies are from
+     * exactly 256 back, a distance hash chains store as 0. Every finder
+     * from 4 bits up finds them, as the reference does. */
+    for (size_t k = 0; k < 300; k++) src[k] = (uint8_t)(k * 37 + 11);
+    roundtrip(300);
+    if (!B64Z_HASH_BITS || B64Z_HASH_BITS >= 4) {
+        size_t rl = ref_encode(src, 300, ref);
+        CHECK(b64z_encode(src, 300, enc, sizeof enc, &len) == B64Z_OK &&
+              len == rl && memcmp(enc, ref, rl) == 0);
+    }
+
     /* The bound covers every way of splitting n bytes into literal
      * stretches and copies, not just all literals: short literals between
      * copies cost more per byte. worst[n] is the most token symbols any
@@ -814,12 +863,32 @@ int main(void)
     for (size_t k = 0; k < BIG; k++) src[k] = (uint8_t)(rnd() % 7 ? src[k > 200 ? k - 1 - rnd() % 200 : 0] : rnd());
     roundtrip(BIG);
 
-    /* Decoder must not crash on garbage, with an occasional '='. */
+    /* Hash finders produce valid output however badly they search, so
+     * check how well: over every roundtrip() above, within 0.5% of the
+     * brute-force reference from 4 bits up (measured 0.18% at 4 bits,
+     * 0.04% from 6). Unlinked hash chains, a chain walk that never
+     * advances, or base not moved on a slide each cost 1.7-3.2%. Below 4
+     * bits, the small table itself costs 1-2%. */
+    if (B64Z_HASH_BITS >= 4) CHECK(total_lib <= total_ref + total_ref / 200);
+
+    /* Garbage, with an occasional '=': one-shot decoding into a buffer of
+     * random size and streaming a character at a time must agree on the
+     * error, the length and the bytes, and nothing may crash. */
     for (int t = 0; t < 200000; t++) {
-        char junk[40];
-        size_t n = rnd() % sizeof junk;
+        char    junk[40];
+        uint8_t one[400];
+        size_t  n = rnd() % sizeof junk, cap = rnd() % sizeof one;
+        int     rc, rs;
+        struct b64z_decoder d; struct sink s = { dec, 0, 0, 0, 0 };
         for (size_t k = 0; k < n; k++) junk[k] = rnd() % 16 ? AB[rnd() % 64] : '=';
-        b64z_decode(junk, n, dec, rnd() % 400, &len);
+        rc = b64z_decode(junk, n, one, cap, &len);
+        b64z_decoder_init(&d, sink_bytes, &s);
+        for (size_t k = 0; k < n; k++)
+            b64z_decoder_write(&d, junk + k, 1);
+        rs = b64z_decoder_finish(&d);
+        if (rs == B64Z_OK && s.len > cap)       /* what one-shot reports */
+            rs = B64Z_E_SPACE;
+        CHECK(rc == rs && len == s.len && memcmp(one, dec, len < cap ? len : cap) == 0);
     }
 
     /* Corrupted streams: one character changed to another symbol. Whenever
@@ -842,6 +911,7 @@ int main(void)
         CHECK(undetected == 0);
     }
 
+    CHECK(empty_calls == 0);
     printf(fails ? "%d failures\n" : "all tests passed\n", fails);
     return fails != 0;
 }
