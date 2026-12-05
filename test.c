@@ -323,10 +323,10 @@ int main(void)
     CHECK(encodes_as(src, 13, "GFiYBA"));   /* copy 11 @2: 0110 00, 1, 0 */
     CHECK(encodes_as(src, 76, "GFiYB/"));   /* copy 74 @2: 0110 00, 1, 63 */
 
-    /* A 2-byte copy follows 4 or 6 pending literal bytes, but not 5, 7 or
-     * 10: there the bytes stay literals. "ab" repeats after k bytes. */
+    /* A 2-byte copy follows 2 to 10 pending literal bytes, except 5, 7
+     * and 10: there the bytes stay literals. "ab" repeats after k bytes. */
     {
-        static const uint8_t lits[12] = "abcdefghijab";
+        static const uint8_t lits[10] = "abcdefghij";
         for (size_t k = 2; k <= 10; k++) {
             uint8_t in[12];
             char    want[32];

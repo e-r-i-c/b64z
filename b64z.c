@@ -17,7 +17,13 @@ enum {
     SHORT_LEN   = LEN10 + 1,        /* length codes 8..15: code - 6, 2..9  */
     MARK        = 64,               /* '='                                 */
     CRC_SYMS    = 4,                /* checksum symbols                    */
-    LENGTH_MAX  = 13                /* length symbols, at most             */
+    LENGTH_MAX  = 13,               /* length symbols, at most             */
+    /* Pending literal counts after which the encoder writes no 2-byte
+     * copy, as a bit mask: those literals plus the copy cost more than 21
+     * symbols per 15 bytes (10 symbols for 7 bytes, 13 for 9, 17 for 12),
+     * which the bound doesn't allow. They follow from the literal codes
+     * above, and test.c's check of the bound fails without them. */
+    NO_PAIR_COPY = 1 << 5 | 1 << 7 | 1 << 10
 };
 
 /* What the decoder's hdr holds besides a token's sym[0]: IN_LENGTH or
@@ -33,6 +39,7 @@ enum { IN_LENGTH = MARK + 1, IN_CHECKSUM };
 CHECK_FORMAT(lit_codes,   PAIR_CODE + 16 == BYTE_CODE && BYTE_CODE + 4 == LIT_CODE &&
                           LIT_CODE + 3 == REP_CODE && REP_CODE + 1 == COPY_CODE);
 CHECK_FORMAT(lit_counts,  3 * (REP_CODE - 1 - (LIT_CODE - 3)) == B64Z_MAX_LITERAL);
+CHECK_FORMAT(no_pair,     NO_PAIR_COPY >> B64Z_MAX_LITERAL == 0);   /* pending < 15 */
 CHECK_FORMAT(copy_codes,  63 >> 2 == SHORT_LEN + (B64Z_LONG_COPY - 2 - B64Z_MIN_COPY) &&
                           LEN10 == SHORT_LEN - 1 && B64Z_LONG_COPY + 63 == B64Z_MAX_COPY);
 /* A full 15-byte literal, then the bound's 18/15 for literals between
@@ -242,7 +249,11 @@ enum { HASH_DEPTH = 16 };
  * mod 2^32 even where int is wider than 32 bits; without it, the hash
  * could exceed the table.
  *
- * Collisions only cost speed: match_len checks every candidate. Callers
+ * Collisions cost speed, as match_len checks every candidate, and can
+ * cost ratio, as candidates from another hash use up HASH_DEPTH. At 16
+ * bits this hash reaches 53,188 of the 65,536 slots; a hash that reaches
+ * all of them (Knuth's at word size 16) measured the same at 16 bits and
+ * 0.02 points worse on static libraries at the default 6. Callers
  * keep p + 1 inside buf: a searched position has at least B64Z_MIN_COPY
  * bytes of lookahead, and every indexed position lies before one. */
 static unsigned hash2(const uint8_t *p)
@@ -308,18 +319,18 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
  * stream starts with offset 1 (e->last 0), which needs a byte of history:
  * before any slide, a buf index is a stream position.
  *
- * A 2-byte copy is skipped when 5, 7 or 10 literal bytes are pending.
- * There, literals ending at the copy cost so much per byte that the copy
- * can't make up for them, and the output could exceed 21 symbols per 15
- * bytes, the cost of a full literal, which B64Z_MAX_ENCODED_LEN assumes.
- * test.c checks this against every mix of literals and copies. */
+ * A 2-byte copy is skipped when 5, 7 or 10 literal bytes are pending
+ * (NO_PAIR_COPY), purely to keep B64Z_MAX_ENCODED_LEN: locally the copy
+ * is cheaper than leaving its 2 bytes as literals, but repeated, such
+ * pairs would cost more than 21 symbols per 15 bytes. On real data the
+ * rule happens to gain a little ratio too. cur - lit is below 15 here. */
 static void compress(struct b64z_encoder *e, int final)
 {
     size_t fill = e->fill, cur = e->cur, lit = e->lit;
 
     while (cur < fill && (final || fill - cur >= B64Z_MAX_COPY)) {
         size_t max_len = fill - cur < B64Z_MAX_COPY ? fill - cur : B64Z_MAX_COPY;
-        size_t off = 0, len = 0, rep = 0;
+        size_t off = 0, len = 0, rep = 0;       /* off 0: a repeat copy */
 
         if (max_len >= B64Z_MIN_COPY) {
             len = find_match(e, cur, max_len, &off);
@@ -333,7 +344,7 @@ static void compress(struct b64z_encoder *e, int final)
             off = (size_t)e->last + 1;
             len = rep;
         }
-        if (len == 2 && (cur - lit == 5 || cur - lit == 7 || cur - lit == 10))
+        if (len == 2 && (NO_PAIR_COPY >> (cur - lit) & 1))
             len = 0;
         if (len) {
             emit_literals(e, lit, cur);

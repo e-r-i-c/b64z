@@ -92,8 +92,11 @@ enum {
  * the cost of a full 15-byte literal, plus 18/15, rounded down, plus the
  * longest trailer: '=', 13 length symbols (enough for 64 bits) and 4
  * checksum symbols, 18 in all. The 18/15 covers short literals between
- * copies, which cost more per byte than long ones; test.c checks the bound
- * against every mix of literals and copies. Real trailers are shorter, 6
+ * copies, which cost more per byte than long ones. It holds for what this
+ * encoder writes, not for every valid stream: the encoder never writes a
+ * 2-byte copy after 5, 7 or 10 pending literal bytes, which would exceed
+ * it. test.c checks the bound against every mix of literals and copies
+ * the encoder can write. Real trailers are shorter, 6
  * characters up to 31 bytes, so the bound overestimates by up to 12, or
  * 13 for lengths no mix can push to it. Not NUL-terminated. For
  * joined streams (_finish called more than once), add up the bound for

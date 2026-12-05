@@ -95,7 +95,7 @@ Before pushing:
   because they report it as one. It stops at `SIZE_MAX` instead of wrapping, and
   that value means `B64Z_E_SPACE` whatever the buffer size. A wrapped count once
   made `b64z_decode` return `B64Z_OK` with length 100 for a valid 4 GiB stream,
-  which 174 MB of long copies decode to; `wrap-check` reproduces it.
+  which 116 MB of repeat copies decode to; `wrap-check` reproduces it.
 - **Configuration that changes struct layout must be part of the symbol names.**
   `B64Z_HASH_BITS` and `B64Z_ENC_BUF` are pasted into the encoder function names
   through `B64Z_ABI()`, so mismatched builds fail to link instead of corrupting
@@ -291,13 +291,22 @@ Before pushing:
     libraries); the hash builds are unchanged within noise (default 0.21 →
     0.20 s and 0.48 → 0.48 s). Decompression unchanged (149 and 133 MB/s).
     No state changes in any build (`ENC_BUF` 331 → 330 falls in padding).
-    Code and constants at `-Os`: x86-64 3,662 → 3,657 B, 32-bit x86 3,772 →
-    3,775, Cortex-M0 3,028 → 3,112, Cortex-M3 3,116 → 3,176, RISC-V 3,796 →
-    3,828. Stack unchanged by both methods. Hash tables: 4 bits 41.69 /
+    Code and constants at `-Os` (after the eighth review's fixes): x86-64
+    3,662 → 3,645 B, 32-bit x86 3,772 → 3,767, Cortex-M0 3,028 → 3,104,
+    Cortex-M3 3,116 → 3,172, RISC-V 3,796 → 3,822. Stack unchanged by both methods. Hash tables: 4 bits 41.69 /
     51.83 / 48.31, 8 bits 40.85 / 51.19 / 47.94, 12 bits 40.85 / 51.17 /
     47.93. Depth 8 is 0.2 points worse on text and 0.4 on binaries, depth 4
     1.6 on both; depth 256 still equals brute force byte for byte, and
     compresses static libraries 1.9x as slowly as depth 16.
+    - The 2-byte hash is where the gain comes from: the same code with
+      the 3-byte hash measured 43.40 / 52.53 / 48.82 (default build), about
+      where the 3–66 format was, so hash builds need to find 2-byte
+      matches. It costs about 10% of compression speed (0.19 → 0.21 s on
+      text, 0.45 → 0.50 s on binaries). Don't go back to 3 bytes.
+    - At 16 bits the hash reaches 53,188 of the 65,536 slots. Knuth's
+      hash at word size 16 (`(v * 40503 & 0xFFFF) >> (16 - bits)`), which
+      reaches all of them, measured the same at 16 bits and 0.02 points
+      worse on static libraries at 6, so the hash stayed.
     - The tie-break (an ordinary copy at the previous offset when it is as
       long as the longest) matters: without it, a repeat copy limited to
       11–74 measured 0.06–0.18 points worse than one of 3–66.
@@ -462,11 +471,12 @@ Before pushing:
 
 ## Review history
 
-The code has had seven adversarial reviews, written in the style of Linus Torvalds
+The code has had eight adversarial reviews, written in the style of Linus Torvalds
 at the owner's request. The first two were on the 1–32 / 3–18 format's code, the
 third on the 1–24 / 3–12 format's, the fourth on the format before the trailer,
-and the fifth to seventh on the trailer, while it was on `experiment/crc24`. All
-their bugs and nits are fixed, and the fixes carried over to the current format:
+the fifth to seventh on the trailer, while it was on `experiment/crc24`, and the
+eighth on copies of 2–74 on `format/literal-packing`. All their bugs and nits
+are fixed, and the fixes carried over to the current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
   corrupting memory; a test that couldn't fail; one callback per token; field
@@ -514,5 +524,20 @@ their bugs and nits are fixed, and the fixes carried over to the current format:
   `SIZE_MAX` meaning missing from the errors table and the enum; a mangled
   header comment; the wrap test compiled into the whole suite behind an early
   `return` (now `test_wrap.c`).
+- **Eighth review** (`format/literal-packing`, copies of 2–74, commit
+  `d768cb8`): found no code bugs; output is unchanged by the fixes, byte for
+  byte. Fixed: the header said the size bound held for every mix of literals
+  and copies, when it holds only because the encoder skips 2-byte copies after
+  5, 7 or 10 pending literal bytes; those counts were bare numbers in an `if`
+  (now the mask `NO_PAIR_COPY`, range-checked at compile time, with each bit
+  shown to matter by mutation), and the comment justified the rule by ratio
+  when it exists for the bound; the commit never said the 2-byte hash is what
+  the gain needs (measured and recorded above); the hash comment claimed
+  collisions cost only speed, when with a fixed depth they can cost ratio
+  (the review's suggested 16-bit hash was measured and not adopted); a
+  skip-rule test comment that didn't match its loop and an unused array tail;
+  `wrap-check` building 174 MB of long copies where 116 MB of repeat copies
+  do, and now cover the repeat path past 4 GiB; the repeat-copy meaning of
+  `off == 0` undocumented. Code at `-Os` 4–12 B smaller on every target.
 
 Its one remaining design question is open decision 1 above.

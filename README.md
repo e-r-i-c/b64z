@@ -307,8 +307,8 @@ build, `ENC_BUF=1024`, by about 30%.
   long zero runs: on 10 MB of static libraries (`.a` files), the default gives
   47.97% and brute force 46.92%.
 - Code size at `-Os`, counting code and constant data but not unwind tables
-  (`.eh_frame`), which C doesn't need: 3,657 B on x86-64 and 3,775 B on 32-bit x86
-  with GCC 13.3; 3,112 B on Cortex-M0, 3,176 B on Cortex-M3 and 3,828 B on RISC-V
+  (`.eh_frame`), which C doesn't need: 3,645 B on x86-64 and 3,767 B on 32-bit x86
+  with GCC 13.3; 3,104 B on Cortex-M0, 3,172 B on Cortex-M3 and 3,822 B on RISC-V
   (rv32imc) with clang 18.1. On x86, compilers add about 750 B of unwind tables
   unless built with `-fno-asynchronous-unwind-tables`.
 - Stack: `b64z_encode` uses 1,056 B with the default settings, because it holds an
