@@ -251,7 +251,7 @@ Before pushing:
 
 ## Format history
 
-- **`format/literal-packing` (this branch, not merged):** packed literals and
+- **`main`, from `format/literal-packing` (fast-forwarded):** packed literals and
   a repeat copy, with the trailer and copies of the entry below, and joined
   streams made independent. `sym[0]` 0–15 is a 2-byte literal (`00xxxx xxxxyy
   yyyyyy`, 3 symbols), 16–19 a 1-byte literal (`0100xx xxxxxx`), 20–22
@@ -364,7 +364,7 @@ Before pushing:
     lazy matching (−0.08 text, −0.10 binaries, +0.06 static libraries, 25–35%
     slower); trimming 12-byte copies to 11 (no gain); four repeat-offset codes
     of 3–6 bytes taken from the runs (+0.16, −0.53, −0.43).
-- **The trailer format** (`main` until this branch merges, commit `eb83424`): the
+- **The trailer format** (`main` until the entry above, commit `eb83424`): the
   token format of the entry below plus a mandatory trailer: `=`, the
   stream's decoded length (5 bits per symbol, low first, bit 5 = more follow) and
   the CRC-24/OpenPGP (RFC 4880) of the decoded bytes and the length symbols in 4
@@ -434,8 +434,9 @@ Before pushing:
   trailer makes this safer in one direction: a stream from an earlier format has
   no `=`, so a trailer decoder ends it with `B64Z_E_NOCHECK` (after delivering
   whatever it decoded), instead of accepting it.
-- **Branches:** `main`, and `format/literal-packing` (above). The owner had all
-  three earlier experiment branches deleted:
+- **Branches:** `main`, and `format/literal-packing`, which was fast-forwarded
+  into `main`, so `main` holds all of it; whether to delete it is the owner's
+  call. The owner had all three earlier experiment branches deleted:
   - `experiment/crc24`, where the trailer was developed. It was fast-forwarded
     into `main`, so nothing was lost.
   - `experiment/offset-256`, where the 256-back format was developed. It was merged
@@ -475,8 +476,9 @@ The code has had nine adversarial reviews, written in the style of Linus Torvald
 at the owner's request. The first two were on the 1–32 / 3–18 format's code, the
 third on the 1–24 / 3–12 format's, the fourth on the format before the trailer,
 the fifth to seventh on the trailer, while it was on `experiment/crc24`, the
-eighth on copies of 2–74 on `format/literal-packing`, and the ninth on the tests. All their bugs and nits
-are fixed, and the fixes carried over to the current format:
+eighth on copies of 2–74 on `format/literal-packing`, and the ninth on the
+tests. All their bugs and nits are fixed, and the fixes carried over to the
+current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
   corrupting memory; a test that couldn't fail; one callback per token; field
