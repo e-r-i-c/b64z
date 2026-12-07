@@ -547,7 +547,7 @@ int main(void)
                                    "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 64));
         s[6] = 'D';                              /* 96: wrong high group */
         CHECK(b64z_decoded_len(s, 11, &len) == B64Z_E_LENGTH);
-        memcpy(s + 5, "A", 1);                   /* 0, ending the field early */
+        s[5] = 'A';                              /* 0, ending the field early */
         CHECK(b64z_decoded_len(s, 11, &len) == B64Z_E_LENGTH);
     }
 
@@ -827,10 +827,9 @@ int main(void)
      * as the encoder skips those. Repeat copies, 2 symbols for 11..74
      * bytes, never cost more than a normal copy of the same length. The
      * bound must never be below worst[n], and equals it for every n but 0
-     * and 2, so a looser bound fails too. end[m]
-     * is the most for m bytes ending with a copy, and ok2[m] the most
-     * ending with a literal run a 2-byte copy may follow; NONE where no
-     * such split exists. */
+     * and 2, so a looser bound fails too. end[m] is the most for m bytes
+     * ending with a copy, and ok2[m] the most ending with a literal run a
+     * 2-byte copy may follow; NONE where no such split exists. */
     {
         static size_t lits[2001], end[2001], worst[2001], ok2[2001];
         const size_t NONE = (size_t)-1;

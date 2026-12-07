@@ -70,16 +70,16 @@
     (B64Z_VERSION_MAJOR * 10000 + B64Z_VERSION_MINOR * 100 + B64Z_VERSION_PATCH)
 
 enum {
-    B64Z_OK       =  0,
-    B64Z_E_SPACE  = -1, /* dst too small; *out_len holds the size needed,
-                           or SIZE_MAX if it doesn't fit in a size_t      */
-    B64Z_E_CHAR   = -2, /* character outside the alphabet                 */
-    B64Z_E_TRUNC  = -3, /* a token cut short, by the end or by a '='      */
-    B64Z_E_OFFSET = -4, /* copy reaches back before the start of stream   */
-    B64Z_E_WRITE  = -5, /* the write callback reported failure            */
-    B64Z_E_CHECK  = -6, /* trailer wrong, cut short or malformed          */
+    B64Z_OK        =  0,
+    B64Z_E_SPACE   = -1, /* dst too small; *out_len holds the size needed,
+                            or SIZE_MAX if it doesn't fit in a size_t     */
+    B64Z_E_CHAR    = -2, /* character outside the alphabet                */
+    B64Z_E_TRUNC   = -3, /* a token cut short, by the end or by a '='     */
+    B64Z_E_OFFSET  = -4, /* copy reaches back before the start of stream  */
+    B64Z_E_WRITE   = -5, /* the write callback reported failure           */
+    B64Z_E_CHECK   = -6, /* trailer wrong, cut short or malformed         */
     B64Z_E_NOCHECK = -7, /* stream ends between tokens, no trailer        */
-    B64Z_E_LENGTH = -8  /* trailer's length doesn't match the data        */
+    B64Z_E_LENGTH  = -8  /* trailer's length doesn't match the data       */
 };
 
 #define B64Z_MAX_LITERAL 15   /* longest literal token */
@@ -96,11 +96,11 @@ enum {
  * encoder writes, not for every valid stream: the encoder never writes a
  * 2-byte copy after 5, 7 or 10 pending literal bytes, which would exceed
  * it. test.c checks the bound against every mix of literals and copies
- * the encoder can write. Real trailers are shorter, 6
- * characters up to 31 bytes, so the bound overestimates by up to 12, or
- * 13 for 0 and 2 bytes, which no mix can push to it. Not NUL-terminated. For
- * joined streams (_finish called more than once), add up the bound for
- * each stream's bytes.
+ * the encoder can write. Real trailers are shorter, 6 characters up to 31
+ * bytes, so the bound overestimates by up to 12, or 13 for 0 and 2 bytes,
+ * which no mix can push to it. Not NUL-terminated. For joined streams
+ * (_finish called more than once), add up the bound for each stream's
+ * bytes.
  *
  * The macro is a constant expression, for sizing static arrays, but it
  * EVALUATES n MORE THAN ONCE, so never pass it anything with side effects.
@@ -182,9 +182,9 @@ typedef int (*b64z_dec_write_fn)(void *ctx, const uint8_t *data, size_t len);
  *         the CLI.
  *   1..16 hash chains: a 2^N-byte table plus a 256-byte chain ring,
  *         checking at most 16 candidates per position (fixed; b64z.c
- *         explains why). The default, N=6 (320 extra bytes), compressed
- *         about 4x faster than brute force through the CLI, for 0.3 points
- *         worse ratio on binaries and 1.0 on zero-heavy static libraries.
+ *         explains why). The default, N=6, compressed about 4x faster
+ *         than brute force through the CLI, for 0.3 points worse ratio on
+ *         binaries and 1.0 on zero-heavy static libraries.
  *         8 is up to 10% faster for 192 more bytes; 4 compresses 0.6-0.8
  *         points worse; above 8 gains under 0.1 point.
  *         README.md has the measurements.

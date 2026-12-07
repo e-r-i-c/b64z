@@ -63,8 +63,11 @@ b64z_encode(data, sizeof data, enc, sizeof enc, &enc_len);   /* not NUL-terminat
 
 int rc = b64z_decode(enc, enc_len, out, out_cap, &dec_len);
 if (rc == B64Z_E_SPACE) {           /* dec_len holds the size needed */
-    out = realloc(out, dec_len);
-    rc  = b64z_decode(enc, enc_len, out, dec_len, &dec_len);
+    uint8_t *p = realloc(out, dec_len);   /* fails for SIZE_MAX */
+    if (p) {
+        out = p;
+        rc  = b64z_decode(enc, enc_len, out, dec_len, &dec_len);
+    }
 }
 ```
 
@@ -106,10 +109,10 @@ b64z_encoder_finish(&e);
 
 The decoder works the same way: `b64z_decoder_init`, `b64z_decoder_write`, then
 `b64z_decoder_finish`, which reports how the input ended if not right after a
-trailer (see [Errors](#errors)). The
-encoder's callback (`b64z_enc_write_fn`) receives up to 64 characters per call, and
-the decoder's (`b64z_dec_write_fn`) up to 256 bytes. Both are called when their
-buffer fills and at the end of each `write` or `finish`.
+trailer (see [Errors](#errors)). The encoder's callback (`b64z_enc_write_fn`)
+receives up to 64 characters per call, and the decoder's (`b64z_dec_write_fn`) up
+to 256 bytes. Both are called when their buffer fills and at the end of each
+`write` or `finish`.
 
 - Chunks can be any size, split anywhere. Chunking never changes the encoded output.
 - `b64z_encoder_finish` ends the stream with its trailer, but you can keep writing:
@@ -344,10 +347,10 @@ and 130 MB/s on the binaries.
 
 The trailer costs 16 bytes of encoder state (8 for brute force and
 `ENC_BUF=1024`, where the checksum fits in padding) and 8 for the decoder, plus
-about 800 bytes of code and constants. Computing the checksum makes decompression take about
-30% longer on the text and 25% longer on the binaries; counting the length costs
-too little to measure. It slows the default encoder by up to 5%, but the fastest
-build, `ENC_BUF=1024`, by about 30%.
+about 800 bytes of code and constants. Computing the checksum makes decompression
+take about 34% longer on the text and 30% longer on the binaries, the default
+encoder 6–12% longer, and the fastest build, `ENC_BUF=1024`, 30–34% longer.
+Counting the length costs too little to measure.
 
 - Use `8` for up to 10% more speed, `0` for the smallest encoder, and
   `ENC_BUF=1024` for speed. Tables above 8 bits gain under 0.1 point.
@@ -360,7 +363,7 @@ build, `ENC_BUF=1024`, by about 30%.
   long zero runs: on 10 MB of static libraries (`.a` files), the default gives
   47.97% and brute force 46.92%.
 - Code size at `-Os`, counting code and constant data but not unwind tables
-  (`.eh_frame`), which C doesn't need: 3,645 B on x86-64 and 3,767 B on 32-bit x86
+  (`.eh_frame`), which C doesn't need: 3,647 B on x86-64 and 3,769 B on 32-bit x86
   with GCC 13.3; 3,104 B on Cortex-M0, 3,172 B on Cortex-M3 and 3,822 B on RISC-V
   (rv32imc) with clang 18.1. On x86, compilers add about 750 B of unwind tables
   unless built with `-fno-asynchronous-unwind-tables`.

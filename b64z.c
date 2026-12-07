@@ -315,9 +315,7 @@ static size_t find_match(struct b64z_encoder *e, size_t i, size_t max_len,
  * not, but it is as long as the longest match, it is copied as a normal
  * copy, so the offset stays the previous one for later repeat copies.
  * The search runs at every position even so: it indexes the positions
- * before it, and a slide in b64z_encoder_write relies on that. Every
- * stream starts with offset 1 (e->last 0), which needs a byte of history:
- * before any slide, a buf index is a stream position.
+ * before it, and a slide in b64z_encoder_write relies on that.
  *
  * A 2-byte copy is skipped when 5, 7 or 10 literal bytes are pending
  * (NO_PAIR_COPY), purely to keep B64Z_MAX_ENCODED_LEN: locally the copy
@@ -334,6 +332,10 @@ static void compress(struct b64z_encoder *e, int final)
 
         if (max_len >= B64Z_MIN_COPY) {
             len = find_match(e, cur, max_len, &off);
+            /* Offset last + 1 needs that many bytes before cur. Until
+             * the first slide, cur is the stream position, so offset 1,
+             * where every stream starts, needs one byte of input; after
+             * a slide, cur >= WINDOW and every offset has its history. */
             if (e->last < cur)
                 rep = match_len(e->buf, cur, (size_t)e->last + 1, max_len);
         }
@@ -427,8 +429,9 @@ int b64z_encoder_finish(struct b64z_encoder *e)
     }
     enc_flush(e);
     /* A joined stream, if one is written, starts afresh: no copy reaches
-     * into this one, and it encodes as it would on its own. count is
-     * already 0, and buf holds nothing until it is refilled. */
+     * into this one, and it encodes as it would on its own. Writing the
+     * length shifted count down to 0, and buf holds nothing until it is
+     * refilled. (After an error, nothing is written again.) */
     e->crc  = CRC_INIT;
     e->fill = e->cur = e->lit = 0;
     e->last = 0;
@@ -611,11 +614,13 @@ int b64z_decoder_write(struct b64z_decoder *d, const char *src, size_t n)
 int b64z_decoder_finish(struct b64z_decoder *d)
 {
     dec_flush(d);
-    if (!d->err && d->hdr >= IN_LENGTH && d->need)  /* trailer cut short */
+    if (d->err)
+        return d->err;
+    if (d->hdr >= IN_LENGTH && d->need)         /* trailer cut short */
         d->err = B64Z_E_CHECK;
-    else if (!d->err && d->need)                    /* inside a token */
+    else if (d->need)                           /* inside a token */
         d->err = B64Z_E_TRUNC;
-    else if (!d->err && d->hdr != IN_CHECKSUM)      /* between tokens, no trailer */
+    else if (d->hdr != IN_CHECKSUM)             /* between tokens, no trailer */
         d->err = B64Z_E_NOCHECK;
     return d->err;
 }

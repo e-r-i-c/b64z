@@ -144,11 +144,10 @@ Before pushing:
   invoked them; this is documented in the header.
 - **Hash-chain depth is fixed at 16,** by the owner's decision: speed and
   worst-case performance matter more than the last point of ratio. Checking the
-  whole chain (up to 256 candidates) would equal brute force: 0.2 points smaller
-  on binaries and 0.9 on zero-heavy static libraries, but those compress about
-  1.5x as slowly, with brute-force speed as the worst case. Don't make it
-  configurable or raise it without asking. The reasoning is in the comment above
-  `HASH_DEPTH` in `b64z.c`.
+  whole chain (up to 256 candidates) would equal brute force, but compress
+  zero-heavy data much more slowly, with brute-force speed as the worst case.
+  Don't make it configurable or raise it without asking. The reasoning and the
+  current measurements are in the comment above `HASH_DEPTH` in `b64z.c`.
 - **CLI behaviour:** encoded output ends with a newline; decoding skips CR and LF;
   read errors, write errors and format errors are reported separately.
   `make check` tests all of this.
@@ -339,16 +338,16 @@ Before pushing:
     equals brute force byte for byte); 12- and 16-bit tables gain 0.03 on
     binaries over 8.
   - **Worst case.** A full 15-byte literal costs 21 symbols (1.4 per byte, 5%
-    over base64; 2.4% with the 63-byte long literal). Short literals between
-    copies add a constant: the most any mix of literals and copies can take,
-    by dynamic programming over n up to 20,000, is ⌊(21n + 18)/15⌋, tight at
-    80% of lengths and never more than 1 above the true worst. Repeat copies
-    cost no more than ordinary ones of the same length, so they don't change
-    it. Since copies of 2–74, this needs the encoder's skip rule (above):
-    the test's dynamic programming leaves out the 2-byte copies it skips. `test.c` repeats the dynamic programming with the reference encoder's
-    literal costs up to 2,000 bytes. (With a cap of 111, a 19-byte literal and
-    a 3-byte copy repeated beat a full literal, so the bound has to come from
-    the mix.)
+    over base64). Short literals between copies add a constant: the most any
+    mix of literals and copies the encoder can write takes is ⌊(21n + 18)/15⌋
+    symbols plus the trailer, reached at every length but 0 and 2. Repeat
+    copies cost no more than ordinary ones of the same length, so they don't
+    change it. This needs the encoder's skip rule (above). It holds for every
+    n: every literal stretch of 0–14 bytes followed by a copy the encoder can
+    write costs at most 21 symbols per 15 bytes, and a final stretch at most
+    18/15 of a symbol more (7 bytes for 11 symbols). `test.c` checks the bound
+    by dynamic programming up to 2,000 bytes, with the reference encoder's
+    literal costs, and requires it to be reached wherever it can be.
   - **Corruption.** With the trailer, 240,000 substitutions and 240,000
     truncations inside the tokens (100 B–10 KB pieces) were all rejected, as
     on `main`. Without it, the tokens would decode cleanly to wrong data more
@@ -385,7 +384,11 @@ Before pushing:
   batch the CRC-only commit `15bc993` took 0.34 s and 0.76 s against 0.35 and
   0.81, so counting the length is within noise and the rest is the CRC, which
   an earlier batch measured at 27% and 17%. The default encoder is up to 11%
-  slower, `ENC_BUF=1024` about 30% (0.29 → 0.37 s on binaries). Undetected corruption: 0
+  slower, `ENC_BUF=1024` about 30% (0.29 → 0.37 s on binaries). Re-measured on
+  copies of 2–74 by replacing `crc24` with a function returning its input, in
+  one interleaved batch: decoding 34% longer on text and 30% on binaries,
+  the default encoder 12% and 6%, `ENC_BUF=1024` 34% and 30%; the README
+  gives these. Undetected corruption: 0
   of 240,000 substitutions and 240,000 truncations. The CRC runs a nibble at a
   time through a 16-entry table (64 B of constants). The owner kept it over a
   1 KB byte table, which measured nearly the earlier format's decode speed (binaries 0.65 s
@@ -472,12 +475,13 @@ Before pushing:
 
 ## Review history
 
-The code has had nine adversarial reviews, written in the style of Linus Torvalds
-at the owner's request. The first two were on the 1–32 / 3–18 format's code, the
-third on the 1–24 / 3–12 format's, the fourth on the format before the trailer,
-the fifth to seventh on the trailer, while it was on `experiment/crc24`, the
-eighth on copies of 2–74 on `format/literal-packing`, and the ninth on the
-tests. All their bugs and nits are fixed, and the fixes carried over to the
+The code has had ten reviews, nine of them adversarial ones written in the style
+of Linus Torvalds at the owner's request. The first two were on the 1–32 / 3–18
+format's code, the third on the 1–24 / 3–12 format's, the fourth on the format
+before the trailer, the fifth to seventh on the trailer, while it was on
+`experiment/crc24`, the eighth on copies of 2–74 on `format/literal-packing`, the
+ninth on the tests, and the tenth on everything, for correctness, clarity and
+simplicity. All their bugs and nits are fixed, and the fixes carried over to the
 current format:
 
 - **First review:** the 32-bit counter wrap; layout-changing settings silently
@@ -576,5 +580,20 @@ current format:
   observable effect (the decoder clearing `acc` and `bits` at each token,
   `b64z_decoder_finish` flushing after `write` already has), left for the
   owner to decide.
-
-Its one remaining design question is open decision 1 above.
+- **Tenth review** (`main`, everything, for correctness, clarity and
+  simplicity): found no code bugs. Before it, the size bound was re-verified
+  for every length (see Worst case above) and its test made to require
+  tightness; `B64Z_MAX_ENCODED_LEN` now converts its argument to `size_t`, as
+  an `int` above about 1.5 billion overflowed. Fixed in the review: documents
+  that disagreed about measured numbers. The checksum's cost was given as up
+  to 5% (README) and up to 11% (here) for the default encoder, and the hash
+  depth's cost here as 0.2 points and 1.5x where `b64z.c` had 0.3 and 1.9x;
+  this file's worst-case note called the bound tight at 80% of lengths and
+  mentioned a long literal the format no longer has. The checksum's cost was
+  re-measured, and this file now points to `b64z.c` for the hash depth.
+  Also: `b64z_decoder_finish` tested `!d->err` three times (now returns
+  early; 2 B more code on x86, none on Arm or RISC-V); the README's `realloc`
+  example lost the buffer on failure; the note on the previous offset's
+  history sat in the function comment, away from the condition it explains;
+  the encoder's reset comment called `count` 0 even after an error; and
+  misaligned enum comments and reflowed lines.
