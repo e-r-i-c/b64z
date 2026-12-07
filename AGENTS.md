@@ -434,9 +434,9 @@ Before pushing:
   trailer makes this safer in one direction: a stream from an earlier format has
   no `=`, so a trailer decoder ends it with `B64Z_E_NOCHECK` (after delivering
   whatever it decoded), instead of accepting it.
-- **Branches:** `main`, and `format/literal-packing`, which was fast-forwarded
-  into `main`, so `main` holds all of it; whether to delete it is the owner's
-  call. The owner had all three earlier experiment branches deleted:
+- **Branches:** `main` is the only branch. The owner had `format/literal-packing`
+  deleted after it was fast-forwarded into `main`, so nothing was lost, and
+  likewise the three earlier experiment branches:
   - `experiment/crc24`, where the trailer was developed. It was fast-forwarded
     into `main`, so nothing was lost.
   - `experiment/offset-256`, where the 256-back format was developed. It was merged
