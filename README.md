@@ -246,6 +246,59 @@ wrong data for 97% of those substitutions and 38–40% of those truncations. A
 CRC only catches accidents: anyone who alters a stream on purpose can write a
 matching trailer.
 
+### Examples
+
+Each example is the CLI's output, without its trailing newline, split into
+tokens, with plain base64 for comparison. Numbers in parentheses are the
+characters' 6-bit values.
+
+```
+$ printf '' | ./b64z -c
+=AYWnT
+  =                 trailer
+  A                 length 0
+  YWnT              CRC-24
+```
+
+Empty input is just the trailer.
+
+```
+$ printf 'hello world' | ./b64z -c
+UaGVsbG8gd29yGxk=La3cL
+  U aGVsbG8gd29y    literal, 9 bytes (U = 20): "hello wor"
+  Gxk               literal, 2 bytes (G = 6): "ld"
+  = L a3cL          trailer: length 11, CRC
+base64: aGVsbG8gd29ybGQ=
+```
+
+A 9-byte literal's characters are the plain base64 of its bytes. A 2-byte
+literal's first character also carries the top 4 bits of its first byte (6 is
+0110, from 0x6C, `l`), so its characters differ from plain base64.
+
+```
+$ printf 'hello hello hello' | ./b64z -c
+GhlGxsG8gYFA=R/869
+  Ghl Gxs G8g       three 2-byte literals: "he", "ll", "o "
+  YFA               copy 11 bytes (A = 0) from offset 6 (F = 5): "hello hello"
+  = R /869          trailer: length 17, CRC
+base64: aGVsbG8gaGVsbG8gaGVsbG8=
+```
+
+The copy overlaps itself: it starts 6 bytes back, at the first `hello `, and goes
+on to read bytes it has just written.
+
+```
+$ head -c 64 /dev/zero | ./b64z -c
+QAX0=gCXjah
+  QA                literal, 1 byte (Q = 16): 0x00
+  X0                repeat copy (X = 23) of 63 bytes (0 = 52), from offset 1
+  = gC Xjah         trailer: length 64 (g = 32: 0, more follows; C = 2: 2 × 32), CRC
+base64: AAAA…AA== (88 characters)
+```
+
+No copy came before it, so the repeat copy uses offset 1, which makes it a run of
+the previous byte.
+
 ### Joined streams
 
 Another stream may follow a trailer, and the decoder carries on into it as more of
