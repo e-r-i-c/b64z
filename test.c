@@ -691,6 +691,13 @@ int main(void)
         for (k = 0; k < 1000; k++) CHECK(b64z_max_encoded_len(k) == B64Z_MAX_ENCODED_LEN(k));
     }
 
+    /* The macro computes in size_t whatever type n has: in int, this
+     * would overflow, which UBSan reports. */
+    {
+        volatile int big = 2000000000;
+        CHECK(B64Z_MAX_ENCODED_LEN(big) == b64z_max_encoded_len((size_t)big));
+    }
+
     /* The size function saturates instead of wrapping. */
     {
         size_t edge = (SIZE_MAX - 38) / 21 * 15 + 14;   /* largest n not saturated */
@@ -819,14 +826,14 @@ int main(void)
      * copy never follows k pending literal bytes with k % 15 in {5, 7, 10},
      * as the encoder skips those. Repeat copies, 2 symbols for 11..74
      * bytes, never cost more than a normal copy of the same length. The
-     * bound must never be below worst[n], and is tight for most n. end[m]
+     * bound must never be below worst[n], and equals it for every n but 0
+     * and 2, so a looser bound fails too. end[m]
      * is the most for m bytes ending with a copy, and ok2[m] the most
      * ending with a literal run a 2-byte copy may follow; NONE where no
      * such split exists. */
     {
         static size_t lits[2001], end[2001], worst[2001], ok2[2001];
         const size_t NONE = (size_t)-1;
-        size_t tight = 0;
         memset(src, 0, 2001);
         for (size_t n = 0; n <= 2000; n++)
             lits[n] = ref_lits(enc, src, n);
@@ -847,9 +854,8 @@ int main(void)
                     (ok2[n] == NONE || t > ok2[n])) ok2[n] = t;
             }
             CHECK(worst[n] + 18 <= B64Z_MAX_ENCODED_LEN(n));
-            tight += worst[n] + 18 == B64Z_MAX_ENCODED_LEN(n);
+            CHECK((worst[n] + 18 == B64Z_MAX_ENCODED_LEN(n)) == (n != 0 && n != 2));
         }
-        CHECK(tight > 1500);
     }
 
     /* Random, low-entropy, runs, and mixed. */

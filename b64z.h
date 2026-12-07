@@ -98,16 +98,17 @@ enum {
  * it. test.c checks the bound against every mix of literals and copies
  * the encoder can write. Real trailers are shorter, 6
  * characters up to 31 bytes, so the bound overestimates by up to 12, or
- * 13 for lengths no mix can push to it. Not NUL-terminated. For
+ * 13 for 0 and 2 bytes, which no mix can push to it. Not NUL-terminated. For
  * joined streams (_finish called more than once), add up the bound for
  * each stream's bytes.
  *
  * The macro is a constant expression, for sizing static arrays, but it
- * EVALUATES n MORE THAN ONCE, so never pass it anything with side effects,
- * and it wraps for n above about SIZE_MAX / 1.4. Anywhere else, use the
+ * EVALUATES n MORE THAN ONCE, so never pass it anything with side effects.
+ * It converts n to size_t, so an int works like any other argument, and
+ * it wraps for n above about SIZE_MAX / 1.4. Anywhere else, use the
  * function: it evaluates n once and returns SIZE_MAX instead of wrapping. */
 #define B64Z_MAX_ENCODED_LEN(n) \
-    ((n) / 15 * 21 + ((n) % 15 * 21 + 18) / 15 + 18)
+    ((size_t)(n) / 15 * 21 + ((size_t)(n) % 15 * 21 + 18) / 15 + 18)
 
 static inline size_t b64z_max_encoded_len(size_t n)
 {
